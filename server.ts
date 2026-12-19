@@ -31,6 +31,13 @@ function getErrorMessage(err: unknown): string {
   return 'Unexpected server error occurred.';
 }
 
+// Public runtime configuration for the browser. Do not place credentials here.
+app.get('/api/runtime-config', (_req, res) => {
+  const fastApiUrl = (process.env.VITE_FASTAPI_URL ?? '').trim().replace(/\\/+$/, '');
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ fastApiUrl });
+});
+
 app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
