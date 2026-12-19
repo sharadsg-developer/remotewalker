@@ -35,7 +35,7 @@ except ImportError:
 app = FastAPI(title="AI Trading Bot FastAPI Python Engine", version="2.0.0")
 
 ALLOWED_ORIGINS = [
-    origin.strip()
+    origin.strip().rstrip("/")
     for origin in os.getenv(
         "ALLOWED_ORIGINS",
         "http://localhost:3000,http://127.0.0.1:3000,"
@@ -44,6 +44,10 @@ ALLOWED_ORIGINS = [
     ).split(",")
     if origin.strip()
 ]
+# APP_URL is the deployed frontend origin (not the Cloudflare API tunnel URL).
+frontend_origin = (os.getenv("APP_URL") or "").strip().rstrip("/")
+if frontend_origin and frontend_origin not in ALLOWED_ORIGINS:
+    ALLOWED_ORIGINS.append(frontend_origin)
 
 app.add_middleware(
     CORSMiddleware,
