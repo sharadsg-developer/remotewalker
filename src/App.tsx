@@ -56,7 +56,7 @@ export default function App() {
     accessTokenActive: false,
     clientName: '',
     connectedAt: null,
-    fastApiUrl: 'http://127.0.0.1:8000',
+    fastApiUrl: (import.meta.env.VITE_FASTAPI_URL as string | undefined)?.trim() || 'http://127.0.0.1:8000',
     fastApiOnline: false,
     staticIp: '223.235.241.210',
     appName: 'Algo trading app',
