@@ -173,9 +173,34 @@ export default function App() {
     }
   }, []);
 
-  // Probe local FastAPI server once on boot
+  // Load the FastAPI URL from the AI Studio server environment at runtime.
+  // The URL is public configuration, not a credential.
   useEffect(() => {
-    refreshBridge(authState.fastApiUrl).catch(() => {});
+    let cancelled = false;
+    const connect = async () => {
+      let targetUrl = authState.fastApiUrl;
+      try {
+        const response = await fetch('/api/runtime-config', { cache: 'no-store' });
+        if (response.ok) {
+          const config = await response.json();
+          if (typeof config.fastApiUrl === 'string' && config.fastApiUrl.trim()) {
+            targetUrl = config.fastApiUrl.trim().replace(/\\/+$/, '');
+            if (!cancelled) {
+              setAuthState((prev) => ({ ...prev, fastApiUrl: targetUrl }));
+            }
+          }
+        }
+      } catch {
+        // Fall back to the build-time URL or local development default.
+      }
+      if (!cancelled) {
+        refreshBridge(targetUrl).catch(() => {});
+      }
+    };
+    connect();
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
