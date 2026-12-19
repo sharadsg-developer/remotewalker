@@ -172,19 +172,22 @@ class IronCondorAiPayload(BaseModel):
 
 
 # FYERS NSE equity-derivatives Symbol Master cache.
-_NSE_FO_MASTER_CACHE: Dict[str, int] = {}
-_NSE_FO_MASTER_LOADED_AT = 0.0
-_NSE_FO_MASTER_TTL_SECONDS = 12 * 60 * 60
+_FO_MASTER_CACHE: Dict[str, Dict[str, int]] = {}
+_FO_MASTER_LOADED_AT: Dict[str, float] = {}
+_FO_MASTER_TTL_SECONDS = 12 * 60 * 60
 
 
-def _load_nse_fo_symbol_master() -> Dict[str, int]:
+def _load_fyers_fo_symbol_master(exchange_segment: str) -> Dict[str, int]:
     """Return exact FYERS option ticker -> exchange minimum lot size mapping."""
-    global _NSE_FO_MASTER_CACHE, _NSE_FO_MASTER_LOADED_AT
+    segment = exchange_segment.upper()
+    if segment not in {"NSE", "BSE"}:
+        raise HTTPException(status_code=422, detail=f"Unsupported derivatives exchange: {segment}")
     now = time.monotonic()
-    if _NSE_FO_MASTER_CACHE and now - _NSE_FO_MASTER_LOADED_AT < _NSE_FO_MASTER_TTL_SECONDS:
-        return _NSE_FO_MASTER_CACHE
+    cached = _FO_MASTER_CACHE.get(segment, {})
+    if cached and now - _FO_MASTER_LOADED_AT.get(segment, 0.0) < _FO_MASTER_TTL_SECONDS:
+        return cached
 
-    url = "https://public.fyers.in/sym_details/NSE_FO.csv"
+    url = f"https://public.fyers.in/sym_details/{segment}_FO.csv"
     request = Request(url, headers={"User-Agent": "RemoteWalker/1.0"})
     try:
         with urlopen(request, timeout=20) as response:
@@ -192,7 +195,7 @@ def _load_nse_fo_symbol_master() -> Dict[str, int]:
     except Exception as exc:
         raise HTTPException(
             status_code=503,
-            detail=f"Unable to download FYERS NSE_FO Symbol Master; refusing to guess lot size: {exc}",
+            detail=f"Unable to download FYERS exchange Symbol Master; refusing to guess lot size: {exc}",
         ) from exc
 
     mapping: Dict[str, int] = {}
@@ -216,24 +219,25 @@ def _load_nse_fo_symbol_master() -> Dict[str, int]:
             detail="FYERS NSE_FO Symbol Master contained no valid option lot sizes; refusing to use a fallback.",
         )
 
-    _NSE_FO_MASTER_CACHE = mapping
-    _NSE_FO_MASTER_LOADED_AT = now
+    _FO_MASTER_CACHE[segment] = mapping
+    _FO_MASTER_LOADED_AT[segment] = now
     return mapping
 
 
 def _resolve_fyers_option_lot_size(option_chain_raw: List[Dict[str, Any]], underlying: str) -> int:
     """Resolve lot size by matching live option-chain tickers to FYERS Symbol Master."""
-    master = _load_nse_fo_symbol_master()
+    masters: Dict[str, Dict[str, int]] = {}
     matched_sizes = set()
-    matched_symbols = []
     for contract in option_chain_raw:
         if str(contract.get("option_type", "")).upper() not in {"CE", "PE"}:
             continue
         ticker = str(contract.get("symbol", "")).strip()
-        lot_size = master.get(ticker)
+        segment = ticker.split(":", 1)[0].upper() if ":" in ticker else "NSE"
+        if segment not in masters:
+            masters[segment] = _load_fyers_fo_symbol_master(segment)
+        lot_size = masters[segment].get(ticker)
         if lot_size:
             matched_sizes.add(lot_size)
-            matched_symbols.append(ticker)
 
     if not matched_sizes:
         raise HTTPException(
