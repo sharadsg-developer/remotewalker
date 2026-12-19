@@ -8,7 +8,11 @@ Run locally on your whitelisted static IP machine (223.235.241.210):
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import os
+import time
+from urllib.request import Request, urlopen
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -165,6 +169,83 @@ class EvaluatePayload(BaseModel):
 
 class IronCondorAiPayload(BaseModel):
     snapshot: Dict[str, Any]
+
+
+# FYERS NSE equity-derivatives Symbol Master cache.
+_NSE_FO_MASTER_CACHE: Dict[str, int] = {}
+_NSE_FO_MASTER_LOADED_AT = 0.0
+_NSE_FO_MASTER_TTL_SECONDS = 12 * 60 * 60
+
+
+def _load_nse_fo_symbol_master() -> Dict[str, int]:
+    """Return exact FYERS option ticker -> exchange minimum lot size mapping."""
+    global _NSE_FO_MASTER_CACHE, _NSE_FO_MASTER_LOADED_AT
+    now = time.monotonic()
+    if _NSE_FO_MASTER_CACHE and now - _NSE_FO_MASTER_LOADED_AT < _NSE_FO_MASTER_TTL_SECONDS:
+        return _NSE_FO_MASTER_CACHE
+
+    url = "https://public.fyers.in/sym_details/NSE_FO.csv"
+    request = Request(url, headers={"User-Agent": "RemoteWalker/1.0"})
+    try:
+        with urlopen(request, timeout=20) as response:
+            csv_text = response.read().decode("utf-8-sig")
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Unable to download FYERS NSE_FO Symbol Master; refusing to guess lot size: {exc}",
+        ) from exc
+
+    mapping: Dict[str, int] = {}
+    for row in csv.reader(io.StringIO(csv_text)):
+        # FYERS CSV columns: 0 Fytoken, 1 Symbol Details, 2 Instrument type,
+        # 3 Minimum lot size, ... 9 Symbol ticker, ... 16 Option type.
+        if len(row) <= 16:
+            continue
+        ticker = row[9].strip()
+        option_type = row[16].strip().upper()
+        try:
+            minimum_lot_size = int(float(row[3]))
+        except (TypeError, ValueError):
+            continue
+        if ticker and option_type in {"CE", "PE"} and minimum_lot_size > 0:
+            mapping[ticker] = minimum_lot_size
+
+    if not mapping:
+        raise HTTPException(
+            status_code=503,
+            detail="FYERS NSE_FO Symbol Master contained no valid option lot sizes; refusing to use a fallback.",
+        )
+
+    _NSE_FO_MASTER_CACHE = mapping
+    _NSE_FO_MASTER_LOADED_AT = now
+    return mapping
+
+
+def _resolve_fyers_option_lot_size(option_chain_raw: List[Dict[str, Any]], underlying: str) -> int:
+    """Resolve lot size by matching live option-chain tickers to FYERS Symbol Master."""
+    master = _load_nse_fo_symbol_master()
+    matched_sizes = set()
+    matched_symbols = []
+    for contract in option_chain_raw:
+        if str(contract.get("option_type", "")).upper() not in {"CE", "PE"}:
+            continue
+        ticker = str(contract.get("symbol", "")).strip()
+        lot_size = master.get(ticker)
+        if lot_size:
+            matched_sizes.add(lot_size)
+            matched_symbols.append(ticker)
+
+    if not matched_sizes:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Could not match any {underlying} option-chain contract to the FYERS NSE_FO Symbol Master. Lot size was not guessed.",
+        )
+    if len(matched_sizes) != 1:
+        raise HTTPException(
+            status_code=422,
+            detail=f"FYERS Symbol Master returned inconsistent lot sizes for {underlying}: {sorted(matched_sizes)}.",
+        )
+    return matched_sizes.pop()
 
 
 def get_fyers_client():
@@ -506,8 +587,10 @@ async def get_iron_condor_metrics(
         raise HTTPException(status_code=502, detail=f"Live spot price unavailable for {fyers_symbol}.")
 
     company_name = stock_quote.get("short_name") or clean_sym
-    lot_size = int(stock_quote.get("lot_size") or 1)
     option_chain_raw = oc_resp.get("data", {}).get("optionsChain", []) if isinstance(oc_resp, dict) else []
+    # Index/underlying quote responses may not contain lot_size. Resolve it from
+    # the exact option symbols in the live chain and FYERS NSE_FO Symbol Master.
+    lot_size = _resolve_fyers_option_lot_size(option_chain_raw, clean_sym)
     daily_candles = hist_resp.get("candles", [])
 
     try:
@@ -524,6 +607,7 @@ async def get_iron_condor_metrics(
             nifty_quote=nifty_quote,
             option_chain_raw=option_chain_raw,
         )
+        snapshot["lotSizeSource"] = "FYERS NSE_FO Symbol Master"
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
