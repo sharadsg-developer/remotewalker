@@ -883,6 +883,8 @@ async def get_macd_stochastics_scanner():
     }
 
 
+# Backward-compatible alias: the currently deployed frontend sends POST to the base path.
+@app.post("/scanner/macd-stochastics")
 @app.post("/scanner/macd-stochastics/start")
 async def restart_macd_stochastics_scanner():
     """Explicitly restart a completed or running scan."""
