@@ -12,6 +12,7 @@ import csv
 import io
 import os
 import time
+import uuid
 from urllib.request import Request, urlopen
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
@@ -27,7 +28,7 @@ from fastapi_backend.ai_engine import (
     evaluate_strategy_python_ai,
     is_python_ai_configured,
 )
-from fastapi_backend.quant_engine import compute_iron_condor_snapshot
+from fastapi_backend.quant_engine import compute_iron_condor_snapshot, compute_macd_stochastics_scan_row
 
 load_dotenv()
 
@@ -665,6 +666,240 @@ async def evaluate_conditions(payload: EvaluatePayload):
             include_ai=True,
         )
     return await api_evaluate_strategy(payload)
+
+
+
+
+# MACD & Stochastics scanner background job state.
+_MACD_STOCH_SCAN: Dict[str, Any] = {
+    "job_id": None,
+    "status": "idle",
+    "progress": 0,
+    "total": 500,
+    "scanned": 0,
+    "matched": 0,
+    "failed": 0,
+    "results": [],
+    "errors": [],
+    "started_at": None,
+    "completed_at": None,
+    "message": "Scanner has not been started.",
+}
+_MACD_STOCH_TASK: Optional[asyncio.Task] = None
+_MACD_STOCH_REQUEST_INTERVAL = max(
+    3.1, float(os.getenv("FYERS_HISTORY_REQUEST_INTERVAL_SECONDS", "3.1"))
+)
+_NIFTY500_CSV_URL = "https://www.niftyindices.com/IndexConstituent/ind_nifty500list.csv"
+
+
+def _fetch_nifty500_symbols() -> List[str]:
+    """Fetch the current official Nifty 500 constituent list."""
+    request = Request(
+        _NIFTY500_CSV_URL,
+        headers={
+            "User-Agent": "Mozilla/5.0 RemoteWalker/1.0",
+            "Referer": "https://www.niftyindices.com/",
+        },
+    )
+    with urlopen(request, timeout=30) as response:
+        content = response.read().decode("utf-8-sig")
+    reader = csv.DictReader(io.StringIO(content))
+    symbols: List[str] = []
+    for row in reader:
+        symbol = (row.get("Symbol") or row.get("symbol") or "").strip().upper()
+        if symbol and symbol not in symbols:
+            symbols.append(symbol)
+    if not symbols:
+        raise RuntimeError("Official Nifty 500 constituent CSV returned no symbols.")
+    return symbols[:500]
+
+
+async def _run_macd_stochastics_scan() -> None:
+    """Run a rate-limited 500-stock scan without holding the browser request open."""
+    global _MACD_STOCH_SCAN
+    state = _MACD_STOCH_SCAN
+    try:
+        symbols = await asyncio.to_thread(_fetch_nifty500_symbols)
+        state.update(
+            {
+                "total": len(symbols),
+                "message": (
+                    f"Scanning {len(symbols)} Nifty 500 stocks. "
+                    f"FYERS historical requests are spaced by at least {_MACD_STOCH_REQUEST_INTERVAL:.1f}s."
+                ),
+            }
+        )
+        fyers = get_fyers_client()
+        end_day = datetime.now().date()
+        start_day = end_day - timedelta(days=365)
+        # FYERS history requests are split into <= 90-calendar-day windows.
+        windows = []
+        cursor = start_day
+        while cursor <= end_day:
+            window_end = min(cursor + timedelta(days=89), end_day)
+            windows.append((cursor.isoformat(), window_end.isoformat()))
+            cursor = window_end + timedelta(days=1)
+
+        results: List[Dict[str, Any]] = []
+        errors: List[Dict[str, str]] = []
+        requests_made = 0
+        for index, symbol in enumerate(symbols, start=1):
+            all_candles: Dict[int, List[Any]] = {}
+            for range_from, range_to in windows:
+                if requests_made:
+                    await asyncio.sleep(_MACD_STOCH_REQUEST_INTERVAL)
+                try:
+                    response = await asyncio.to_thread(
+                        fyers.history,
+                        data={
+                            "symbol": f"NSE:{symbol}-EQ",
+                            "resolution": "D",
+                            "date_format": "1",
+                            "range_from": range_from,
+                            "range_to": range_to,
+                            "cont_flag": "1",
+                        },
+                    )
+                    requests_made += 1
+                    if isinstance(response, dict) and response.get("s") == "ok":
+                        for candle in response.get("candles", []):
+                            if isinstance(candle, list) and len(candle) >= 6:
+                                all_candles[int(candle[0])] = candle[:6]
+                    else:
+                        errors.append(
+                            {
+                                "symbol": symbol,
+                                "message": str(response.get("message", "FYERS history request failed"))
+                                if isinstance(response, dict) else "Invalid FYERS history response",
+                            }
+                        )
+                except Exception as exc:
+                    requests_made += 1
+                    errors.append({"symbol": symbol, "message": str(exc)[:300]})
+
+            candles = [all_candles[key] for key in sorted(all_candles)]
+            try:
+                row = await asyncio.to_thread(compute_macd_stochastics_scan_row, symbol, candles)
+                if row:
+                    results.append(row)
+            except Exception as exc:
+                errors.append({"symbol": symbol, "message": f"Indicator calculation: {str(exc)[:250]}"})
+
+            state.update(
+                {
+                    "scanned": index,
+                    "progress": round(index / max(len(symbols), 1) * 100, 1),
+                    "matched": len(results),
+                    "failed": len(errors),
+                    "results": results,
+                    "errors": errors[-50:],
+                }
+            )
+
+        results.sort(
+            key=lambda item: (
+                not item["strictMatch"],
+                item["relaxedCount"],
+                -item["weeklyMacd"],
+                -item["dailyBbwp"],
+            )
+        )
+        state.update(
+            {
+                "status": "completed",
+                "progress": 100,
+                "results": results,
+                "matched": len(results),
+                "failed": len(errors),
+                "errors": errors[-50:],
+                "completed_at": datetime.utcnow().isoformat(),
+                "message": f"Scan completed. {len(results)} stocks qualified for the Uptrend stocks table.",
+            }
+        )
+    except Exception as exc:
+        state.update(
+            {
+                "status": "failed",
+                "message": str(exc),
+                "completed_at": datetime.utcnow().isoformat(),
+            }
+        )
+
+
+@app.get("/scanner/macd-stochastics")
+async def get_macd_stochastics_scanner():
+    """
+    Start the Nifty 500 scan on first request; subsequent requests return
+    live progress and, once complete, the Uptrend stocks result table.
+    """
+    global _MACD_STOCH_TASK
+    if _MACD_STOCH_SCAN["status"] in {"idle", "failed"} or (
+        _MACD_STOCH_SCAN["status"] == "completed"
+        and _MACD_STOCH_SCAN.get("started_at") is None
+    ):
+        _MACD_STOCH_SCAN.update(
+            {
+                "job_id": str(uuid.uuid4()),
+                "status": "running",
+                "progress": 0,
+                "scanned": 0,
+                "matched": 0,
+                "failed": 0,
+                "results": [],
+                "errors": [],
+                "started_at": datetime.utcnow().isoformat(),
+                "completed_at": None,
+                "message": "Starting Nifty 500 MACD & Stochastics scan.",
+            }
+        )
+        _MACD_STOCH_TASK = asyncio.create_task(_run_macd_stochastics_scan())
+    return {
+        "scanner": "MACD & Stochastics",
+        "tableName": "Uptrend stocks",
+        "jobId": _MACD_STOCH_SCAN.get("job_id"),
+        "status": _MACD_STOCH_SCAN["status"],
+        "progressPct": _MACD_STOCH_SCAN["progress"],
+        "scanned": _MACD_STOCH_SCAN["scanned"],
+        "total": _MACD_STOCH_SCAN["total"],
+        "matched": _MACD_STOCH_SCAN["matched"],
+        "failed": _MACD_STOCH_SCAN["failed"],
+        "results": _MACD_STOCH_SCAN["results"],
+        "errors": _MACD_STOCH_SCAN["errors"],
+        "relaxedRules": [
+            "Weekly MACD absolute thresholds may be relaxed to positive MACD and Signal while preserving MACD > Signal.",
+            "Daily Stochastic %K may be below 50 instead of below 40.",
+            "Daily BBWP may qualify from 40 when rising and within 5 points of its 7-period signal.",
+            "Daily PVO may qualify below its signal when still positive and rising.",
+        ],
+        "message": _MACD_STOCH_SCAN["message"],
+        "startedAt": _MACD_STOCH_SCAN["started_at"],
+        "completedAt": _MACD_STOCH_SCAN["completed_at"],
+    }
+
+
+@app.post("/scanner/macd-stochastics/start")
+async def restart_macd_stochastics_scanner():
+    """Explicitly restart a completed or running scan."""
+    global _MACD_STOCH_TASK
+    if _MACD_STOCH_TASK and not _MACD_STOCH_TASK.done():
+        raise HTTPException(status_code=409, detail="A MACD & Stochastics scan is already running.")
+    _MACD_STOCH_SCAN.update(
+        {
+            "job_id": str(uuid.uuid4()),
+            "status": "running",
+            "progress": 0,
+            "scanned": 0,
+            "matched": 0,
+            "failed": 0,
+            "results": [],
+            "errors": [],
+            "started_at": datetime.utcnow().isoformat(),
+            "completed_at": None,
+            "message": "Restarting Nifty 500 MACD & Stochastics scan.",
+        }
+    )
+    _MACD_STOCH_TASK = asyncio.create_task(_run_macd_stochastics_scan())
+    return {"jobId": _MACD_STOCH_SCAN["job_id"], "status": "running", "message": _MACD_STOCH_SCAN["message"]}
 
 
 def _map_order_type(order_type: str) -> int:
