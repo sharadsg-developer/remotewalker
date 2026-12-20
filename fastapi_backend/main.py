@@ -1116,7 +1116,7 @@ async def restart_macd_stochastics_scanner():
 
 
 # Volume Profile scanner — independent background job.
-_VOLUME_PROFILE_SCAN: Dict[str, Any] = {"status":"idle","progress":0,"scanned":0,"total":500,"matched":0,"failed":0,"uptrend":[],"downtrend":[],"scan_diagnostics":[],"errors":[],"message":"Scanner has not been started."}
+_VOLUME_PROFILE_SCAN: Dict[str, Any] = {"status":"idle","progress":0,"scanned":0,"total":500,"matched":0,"failed":0,"uptrend":[],"downtrend":[],"scan_diagnostics":[],"atr5_above_atr20_pass_count":0,"downside_range_expansion_pass_count":0,"both_new_checks_pass_count":0,"errors":[],"message":"Scanner has not been started."}
 _VOLUME_PROFILE_TASK: Optional[asyncio.Task] = None
 _VOLUME_PROFILE_INTERVAL = max(3.1, float(os.getenv("FYERS_VOLUME_PROFILE_REQUEST_INTERVAL_SECONDS","3.1")))
 
@@ -1182,11 +1182,17 @@ async def _run_volume_profile_scan() -> None:
                     (up if row["trend"]=="UPTREND" else down).append(row)
             except Exception as exc:
                 requests_made+=0
-                diagnostics.append({"symbol":symbol,"priceBelowVAL":"FAIL","bearishSupertrend":"FAIL","ema20BelowEma50":"FAIL","atrDataAvailable":"NO","volumeProfilesAvailable":"NO","dataError":str(exc)[:220]})
+                diagnostics.append({"symbol":symbol,"priceBelowVAL":"FAIL","bearishSupertrend":"FAIL","ema20BelowEma50":"FAIL","atrDataAvailable":"NO","volumeProfilesAvailable":"NO","atr5AboveAtr20":"FAIL","downsideRangeExpansion":"FAIL","rangeExpansionProfiles":[],"dataError":str(exc)[:220]})
                 errors.append({"symbol":symbol,"message":str(exc)[:220]})
-            state.update({"scanned":idx,"progress":round(idx/max(len(symbols),1)*100,1),"matched":len(up)+len(down),"failed":len(errors),"uptrend":up,"downtrend":down,"scan_diagnostics":diagnostics,"errors":errors[-50:],"message":f"Processed {idx}/{len(symbols)} stocks · {len(up)} uptrend · {len(down)} downtrend. FYERS request pacing: {_VOLUME_PROFILE_INTERVAL:.1f}s."})
+            atr_pass_count=sum(1 for d in diagnostics if d.get("atr5AboveAtr20")=="PASS")
+            range_pass_count=sum(1 for d in diagnostics if d.get("downsideRangeExpansion")=="PASS")
+            both_pass_count=sum(1 for d in diagnostics if d.get("atr5AboveAtr20")=="PASS" and d.get("downsideRangeExpansion")=="PASS")
+            state.update({"scanned":idx,"progress":round(idx/max(len(symbols),1)*100,1),"matched":len(up)+len(down),"failed":len(errors),"uptrend":up,"downtrend":down,"scan_diagnostics":diagnostics,"atr5_above_atr20_pass_count":atr_pass_count,"downside_range_expansion_pass_count":range_pass_count,"both_new_checks_pass_count":both_pass_count,"errors":errors[-50:],"message":f"Processed {idx}/{len(symbols)} stocks · {len(up)} uptrend · {len(down)} downtrend · {both_pass_count} pass both new checks. FYERS request pacing: {_VOLUME_PROFILE_INTERVAL:.1f}s."})
         up.sort(key=lambda x:x["symbol"]); down.sort(key=lambda x:x["symbol"])
-        state.update({"status":"completed","progress":100,"scanned":len(symbols),"matched":len(up)+len(down),"failed":len(errors),"uptrend":up,"downtrend":down,"scan_diagnostics":diagnostics,"errors":errors[-50:],"completed_at":datetime.utcnow().isoformat(),"message":f"Scan completed: {len(up)} uptrend and {len(down)} downtrend matches."})
+        atr_pass_count=sum(1 for d in diagnostics if d.get("atr5AboveAtr20")=="PASS")
+        range_pass_count=sum(1 for d in diagnostics if d.get("downsideRangeExpansion")=="PASS")
+        both_pass_count=sum(1 for d in diagnostics if d.get("atr5AboveAtr20")=="PASS" and d.get("downsideRangeExpansion")=="PASS")
+        state.update({"status":"completed","progress":100,"scanned":len(symbols),"matched":len(up)+len(down),"failed":len(errors),"uptrend":up,"downtrend":down,"scan_diagnostics":diagnostics,"atr5_above_atr20_pass_count":atr_pass_count,"downside_range_expansion_pass_count":range_pass_count,"both_new_checks_pass_count":both_pass_count,"errors":errors[-50:],"completed_at":datetime.utcnow().isoformat(),"message":f"Scan completed: {len(up)} uptrend, {len(down)} downtrend; {atr_pass_count} ATR5>ATR20, {range_pass_count} downside range expansion, {both_pass_count} pass both new checks."})
     except Exception as exc:
         state.update({"status":"failed","message":str(exc),"completed_at":datetime.utcnow().isoformat()})
 
@@ -1194,16 +1200,16 @@ async def _run_volume_profile_scan() -> None:
 async def get_volume_profile_scanner():
     global _VOLUME_PROFILE_TASK
     if _VOLUME_PROFILE_SCAN["status"] in {"idle","failed"}:
-        _VOLUME_PROFILE_SCAN.update({"status":"running","progress":0,"scanned":0,"matched":0,"failed":0,"uptrend":[],"downtrend":[],"scan_diagnostics":[],"errors":[],"message":"Starting Volume Profile scanner."})
+        _VOLUME_PROFILE_SCAN.update({"status":"running","progress":0,"scanned":0,"matched":0,"failed":0,"uptrend":[],"downtrend":[],"scan_diagnostics":[],"atr5_above_atr20_pass_count":0,"downside_range_expansion_pass_count":0,"both_new_checks_pass_count":0,"errors":[],"message":"Starting Volume Profile scanner."})
         _VOLUME_PROFILE_TASK=asyncio.create_task(_run_volume_profile_scan())
-    return {"scanner":"Volume Profile","status":_VOLUME_PROFILE_SCAN["status"],"progressPct":_VOLUME_PROFILE_SCAN["progress"],"scanned":_VOLUME_PROFILE_SCAN["scanned"],"total":_VOLUME_PROFILE_SCAN["total"],"matched":_VOLUME_PROFILE_SCAN["matched"],"failed":_VOLUME_PROFILE_SCAN["failed"],"uptrend":_VOLUME_PROFILE_SCAN["uptrend"],"downtrend":_VOLUME_PROFILE_SCAN["downtrend"],"scanDiagnostics":_VOLUME_PROFILE_SCAN.get("scan_diagnostics",[]),"errors":_VOLUME_PROFILE_SCAN["errors"],"message":_VOLUME_PROFILE_SCAN["message"],"requestIntervalSeconds":_VOLUME_PROFILE_INTERVAL,"timeframe":"30-minute" if _is_market_open_ist() else "Daily","profileMethod":"Estimated volume-at-price: candle volume is distributed uniformly across its high-low range."}
+    return {"scanner":"Volume Profile","status":_VOLUME_PROFILE_SCAN["status"],"progressPct":_VOLUME_PROFILE_SCAN["progress"],"scanned":_VOLUME_PROFILE_SCAN["scanned"],"total":_VOLUME_PROFILE_SCAN["total"],"matched":_VOLUME_PROFILE_SCAN["matched"],"failed":_VOLUME_PROFILE_SCAN["failed"],"uptrend":_VOLUME_PROFILE_SCAN["uptrend"],"downtrend":_VOLUME_PROFILE_SCAN["downtrend"],"scanDiagnostics":_VOLUME_PROFILE_SCAN.get("scan_diagnostics",[]),"atr5AboveAtr20PassCount":_VOLUME_PROFILE_SCAN.get("atr5_above_atr20_pass_count",0),"downsideRangeExpansionPassCount":_VOLUME_PROFILE_SCAN.get("downside_range_expansion_pass_count",0),"bothNewChecksPassCount":_VOLUME_PROFILE_SCAN.get("both_new_checks_pass_count",0),"errors":_VOLUME_PROFILE_SCAN["errors"],"message":_VOLUME_PROFILE_SCAN["message"],"requestIntervalSeconds":_VOLUME_PROFILE_INTERVAL,"timeframe":"30-minute" if _is_market_open_ist() else "Daily","profileMethod":"Estimated volume-at-price: candle volume is distributed uniformly across its high-low range."}
 
 @app.post("/scanner/volume-profile/start")
 async def restart_volume_profile_scanner():
     global _VOLUME_PROFILE_TASK
     if _VOLUME_PROFILE_TASK and not _VOLUME_PROFILE_TASK.done():
         return {"status":"running","message":"Volume Profile scan is already running."}
-    _VOLUME_PROFILE_SCAN.update({"status":"running","progress":0,"scanned":0,"matched":0,"failed":0,"uptrend":[],"downtrend":[],"scan_diagnostics":[],"errors":[],"message":"Restarting Volume Profile scanner."})
+    _VOLUME_PROFILE_SCAN.update({"status":"running","progress":0,"scanned":0,"matched":0,"failed":0,"uptrend":[],"downtrend":[],"scan_diagnostics":[],"atr5_above_atr20_pass_count":0,"downside_range_expansion_pass_count":0,"both_new_checks_pass_count":0,"errors":[],"message":"Restarting Volume Profile scanner."})
     _VOLUME_PROFILE_TASK=asyncio.create_task(_run_volume_profile_scan())
     return {"status":"running","message":"Volume Profile scan started."}
 
