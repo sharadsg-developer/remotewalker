@@ -887,7 +887,7 @@ async def _run_macd_stochastics_scan() -> None:
                 "failed": len(errors),
                 "errors": errors[-50:],
                 "completed_at": datetime.utcnow().isoformat(),
-                "message": f"Scan completed. {len(results)} potential pullback candidates have positive weekly MACD and both daily Stochastic lines at or below 20.",
+                "message": f"Scan completed. {len(results)} candidates passed weekly MACD, daily oversold Stochastic, BBWP expansion and PVO > +3%.",
             }
         )
     except Exception as exc:
@@ -931,7 +931,7 @@ async def get_macd_stochastics_scanner():
         "scanner": "MACD & Stochastics",
         "tableName": "Weekly Uptrend / Daily Pullback Candidates",
         "universe": "All distinct stock underlyings in the FYERS NSE F&O symbol master",
-        "criteria": ["Weekly MACD(12,26,9) MACD line > 0 on the last completed week", "Daily Stochastic(14,3,3) %K <= 20 and %D <= 20 on the latest completed daily candle"],
+        "criteria": ["Weekly MACD(12,26,9) > 0 on last completed week", "Daily Stochastic(14,3,3) %K and %D <= 20", "Daily BBWP(7,100,2.0) between 15-35 Early Expansion or >35-75 Solid Expansion", "Daily PVO(12,26,9) > +3%"],
         "jobId": _MACD_STOCH_SCAN.get("job_id"),
         "status": _MACD_STOCH_SCAN["status"],
         "progressPct": _MACD_STOCH_SCAN["progress"],
@@ -960,7 +960,7 @@ async def restart_macd_stochastics_scanner():
             "scanner": "MACD & Stochastics",
             "tableName": "Uptrend stocks",
             "universe": "All distinct stock underlyings in the current FYERS NSE_FO Symbol Master",
-            "criteria": ["Weekly MACD(12,26,9) MACD line > 0 on the last completed week", "Daily Stochastic(14,3,3) %K <= 20 and %D <= 20 on the latest completed daily candle"],
+            "criteria": ["Weekly MACD(12,26,9) > 0 on last completed week", "Daily Stochastic(14,3,3) %K and %D <= 20", "Daily BBWP(7,100,2.0) between 15-35 Early Expansion or >35-75 Solid Expansion", "Daily PVO(12,26,9) > +3%"],
             "jobId": _MACD_STOCH_SCAN.get("job_id"),
             "status": _MACD_STOCH_SCAN["status"],
             "progressPct": _MACD_STOCH_SCAN["progress"],
