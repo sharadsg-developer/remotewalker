@@ -890,7 +890,26 @@ async def restart_macd_stochastics_scanner():
     """Explicitly restart a completed or running scan."""
     global _MACD_STOCH_TASK
     if _MACD_STOCH_TASK and not _MACD_STOCH_TASK.done():
-        raise HTTPException(status_code=409, detail="A MACD & Stochastics scan is already running.")
+        # Idempotent start: return the active job rather than failing with HTTP 409.
+        return {
+            "scanner": "MACD & Stochastics",
+            "tableName": "Uptrend stocks",
+            "universe": "FYERS NSE F&O stock options (maximum 220 underlyings)",
+            "criteria": ["Weekly MACD(12,26,9) MACD line > 0", "Daily Stochastic(14,3,3) %K > 0 and %D > 0"],
+            "jobId": _MACD_STOCH_SCAN.get("job_id"),
+            "status": _MACD_STOCH_SCAN["status"],
+            "progressPct": _MACD_STOCH_SCAN["progress"],
+            "scanned": _MACD_STOCH_SCAN["scanned"],
+            "total": _MACD_STOCH_SCAN["total"],
+            "matched": _MACD_STOCH_SCAN["matched"],
+            "failed": _MACD_STOCH_SCAN["failed"],
+            "results": _MACD_STOCH_SCAN["results"],
+            "errors": _MACD_STOCH_SCAN["errors"],
+            "relaxedRules": [],
+            "message": _MACD_STOCH_SCAN["message"],
+            "startedAt": _MACD_STOCH_SCAN["started_at"],
+            "completedAt": _MACD_STOCH_SCAN["completed_at"],
+        }
     _MACD_STOCH_SCAN.update(
         {
             "job_id": str(uuid.uuid4()),
