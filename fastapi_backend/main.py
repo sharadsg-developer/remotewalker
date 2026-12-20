@@ -727,7 +727,7 @@ async def _run_macd_stochastics_scan() -> None:
                 "total": len(symbols),
                 "message": (
                     f"Scanning {len(symbols)} distinct stock underlyings from the FYERS NSE F&O Symbol Master. "
-                    f"Processing in batches of {_MACD_STOCH_BATCH_SIZE}; Prime history requests are spaced by at least {_MACD_STOCH_REQUEST_INTERVAL:.3f}s (up to 8/sec)."
+                    f"History requests run sequentially with a minimum {_MACD_STOCH_REQUEST_INTERVAL:.3f}s pause after each response to protect data integrity and API limits."
                 ),
             }
         )
@@ -959,7 +959,7 @@ async def restart_macd_stochastics_scanner():
         return {
             "scanner": "MACD & Stochastics",
             "tableName": "Uptrend stocks",
-            "universe": "FYERS NSE F&O stock options (maximum 220 underlyings)",
+            "universe": "All distinct stock underlyings in the current FYERS NSE_FO Symbol Master",
             "criteria": ["Weekly MACD(12,26,9) MACD line > 0", "Daily Stochastic(14,3,3) %K > 0 and %D > 0"],
             "jobId": _MACD_STOCH_SCAN.get("job_id"),
             "status": _MACD_STOCH_SCAN["status"],
