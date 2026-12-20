@@ -171,23 +171,31 @@ def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=N
         profile["val"] is not None and latest_low < float(profile["val"])
         for profile in (pday, pweek, pmonth)
     )
-    # Rising-volume confirmation: latest completed candle volume exceeds
-    # the immediately preceding candle's volume.
-    rising_volume = bool(len(bars) >= 2 and float(bars.volume.iloc[-1]) > float(bars.volume.iloc[-2]))
+    # Rising selling activity is measured by total volume across the last
+    # three completed trading sessions. Candle direction is deliberately not
+    # required; one flat or mildly bullish session does not invalidate it.
+    session_bars = bars
+    if market_open:
+        session_bars = bars[bars.dt.dt.date < current_day]
+    daily_volumes = session_bars.groupby(session_bars.dt.dt.date).volume.sum().tail(3)
+    rising_volume = bool(
+        len(daily_volumes) == 3
+        and float(daily_volumes.iloc[0]) < float(daily_volumes.iloc[1]) < float(daily_volumes.iloc[2])
+    )
     sell = bool(not buy and below_previous_day_val and bearish_ema and downside_range_expansion and rising_volume)
     if not (buy or sell):return None
 
     relaxed_conditions = [
         "Supertrend direction is not a downside qualification gate.",
         "ATR expansion is a supporting diagnostic, not a mandatory downside gate.",
-        "Rising volume is required: latest candle volume must exceed the immediately preceding candle's volume.",
+        "Rising volume is required: total volume must increase across the last three completed trading sessions; candle direction is not a filter.",
         "Weekly/monthly profile containment is not required; latest candle low must break at least one available profile VAL.",
     ] if sell else []
     reasoning = (
         "DOWNSIDE: Previous Day VAL breakdown, EMA20 below EMA50, and latest-candle downside range expansion passed. "
         f"ATR expansion diagnostic: {'PASS' if atr_ok else 'FAIL/NOT CONFIRMED'}; "
         f"Supertrend diagnostic: {'RED' if st is False else 'GREEN' if st is True else 'N/A'}; "
-        f"Rising volume: PASS ({float(bars.volume.iloc[-1]):.0f} > {float(bars.volume.iloc[-2]):.0f})."
+        f"Rising 3-session volume: PASS ({', '.join(f'{float(v):.0f}' for v in daily_volumes.values)}). Flat or mildly bullish session candles are allowed."
         if sell else
         "STRICT: all original upside conditions passed."
     )
@@ -207,7 +215,7 @@ def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=N
       "breaksThrough":(f"{larger} VP range after Previous Day VAH breakout" if buy else "Previous Day VAL breakdown; weekly/monthly range filter not applied"),
       "sessionVwap":round(vwap,2) if vwap is not None else None,"supertrend":"GREEN" if st is True else "RED" if st is False else "N/A",
       "ema20":round(float(ema20),2),"ema50":round(float(ema50),2),"timeframe":"Daily" if timeframe=="D" else "30-minute" if timeframe=="30" else "5-minute",
-      "volumeDelta1hPct":vdelta,"risingVolume":"PASS" if rising_volume else "FAIL","latestVolume":float(bars.volume.iloc[-1]),"previousCandleVolume":float(bars.volume.iloc[-2]),"atr5":round(float(a5.iloc[-1]),3) if pd.notna(a5.iloc[-1]) else None,"atr20":round(float(a20.iloc[-1]),3) if pd.notna(a20.iloc[-1]) else None,
+      "volumeDelta1hPct":vdelta,"risingVolume":"PASS" if rising_volume else "FAIL","risingVolumeSessions":[{"date":str(d),"volume":float(v)} for d,v in daily_volumes.items()],"atr5":round(float(a5.iloc[-1]),3) if pd.notna(a5.iloc[-1]) else None,"atr20":round(float(a20.iloc[-1]),3) if pd.notna(a20.iloc[-1]) else None,
       "bbwp":round(bbwp,2) if bbwp is not None else None,
       "bbwpStatus":"Contraction" if bbwp is not None and bbwp<15 else "Expansion" if bbwp is not None else "N/A",
       "pvoPct":round(pvo,2) if np.isfinite(pvo) else None,
