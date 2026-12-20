@@ -676,7 +676,7 @@ _MACD_STOCH_SCAN: Dict[str, Any] = {
     "job_id": None,
     "status": "idle",
     "progress": 0,
-    "total": 500,
+    "total": 220,
     "scanned": 0,
     "matched": 0,
     "failed": 0,
@@ -696,7 +696,7 @@ def _fetch_nifty_fno_symbols() -> List[str]:
     symbols = set()
     excluded_indices = {"NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50"}
     # FYERS option tickers contain the underlying followed by DDMMM expiry code.
-    expiry_pattern = re.compile(r"^([A-Z0-9&-]+?)(?=\\d{2}[A-Z]{3})")
+    expiry_pattern = re.compile(r"^([A-Z0-9&-]+?)(?=\d{2}[A-Z]{3})")
     for ticker in master:
         raw = str(ticker).split(":", 1)[-1].upper()
         match = expiry_pattern.search(raw)
@@ -713,7 +713,7 @@ def _fetch_nifty_fno_symbols() -> List[str]:
 
 
 async def _run_macd_stochastics_scan() -> None:
-    """Run a rate-limited 500-stock scan without holding the browser request open."""
+    """Run a rate-limited F&O stock scan without holding the browser request open."""
     global _MACD_STOCH_SCAN
     state = _MACD_STOCH_SCAN
     try:
@@ -797,10 +797,10 @@ async def _run_macd_stochastics_scan() -> None:
 
         results.sort(
             key=lambda item: (
-                not item["strictMatch"],
-                item["relaxedCount"],
                 -item["weeklyMacd"],
-                -item["dailyBbwp"],
+                -item["dailyStochK"],
+                -item["dailyStochD"],
+                item["symbol"],
             )
         )
         state.update(
@@ -848,7 +848,7 @@ async def get_macd_stochastics_scanner():
                 "errors": [],
                 "started_at": datetime.utcnow().isoformat(),
                 "completed_at": None,
-                "message": "Starting Nifty 500 MACD & Stochastics scan.",
+                "message": "Starting NSE F&O MACD & Stochastics scan.",
             }
         )
         _MACD_STOCH_TASK = asyncio.create_task(_run_macd_stochastics_scan())
@@ -891,7 +891,7 @@ async def restart_macd_stochastics_scanner():
             "errors": [],
             "started_at": datetime.utcnow().isoformat(),
             "completed_at": None,
-            "message": "Restarting Nifty 500 MACD & Stochastics scan.",
+            "message": "Restarting NSE F&O MACD & Stochastics scan.",
         }
     )
     _MACD_STOCH_TASK = asyncio.create_task(_run_macd_stochastics_scan())
