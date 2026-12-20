@@ -14,6 +14,7 @@ const NAV_ITEMS: { id: PageId; label: string }[] = [
   { id: 'bull-put', label: 'Bull Put Spread' },
   { id: 'bear-call', label: 'Bear Call Spread' },
   { id: 'macd-stochastics', label: 'MACD & Stochastics Scanner' },
+  { id: 'volume-profile', label: 'Volume Profile' },
 ];
 
 export function TopHeader({
