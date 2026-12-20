@@ -32,6 +32,7 @@ from fastapi_backend.ai_engine import (
     is_python_ai_configured,
 )
 from fastapi_backend.quant_engine import compute_iron_condor_snapshot, compute_macd_stochastics_scan_row
+from fastapi_backend.volume_profile_engine import calculate_volume_profile_row
 
 load_dotenv()
 
@@ -1111,6 +1112,81 @@ async def restart_macd_stochastics_scanner():
     )
     _MACD_STOCH_TASK = asyncio.create_task(_run_macd_stochastics_scan())
     return {"jobId": _MACD_STOCH_SCAN["job_id"], "status": "running", "message": _MACD_STOCH_SCAN["message"]}
+
+
+
+# Volume Profile scanner — independent background job.
+_VOLUME_PROFILE_SCAN: Dict[str, Any] = {"status":"idle","progress":0,"scanned":0,"total":500,"matched":0,"failed":0,"uptrend":[],"downtrend":[],"errors":[],"message":"Scanner has not been started."}
+_VOLUME_PROFILE_TASK: Optional[asyncio.Task] = None
+_VOLUME_PROFILE_INTERVAL = max(3.1, float(os.getenv("FYERS_VOLUME_PROFILE_REQUEST_INTERVAL_SECONDS","3.1")))
+
+def _is_market_open_ist() -> bool:
+    now=datetime.now(ZoneInfo("Asia/Kolkata"))
+    return now.weekday()<5 and (now.hour,now.minute)>=(9,15) and (now.hour,now.minute)<(15,30)
+
+async def _run_volume_profile_scan() -> None:
+    state=_VOLUME_PROFILE_SCAN
+    try:
+        symbols=await asyncio.to_thread(_fetch_nifty500_symbols)
+        symbols=symbols[:500]
+        state.update({"total":len(symbols),"message":f"Scanning {len(symbols)} official Nifty 500 constituents using FYERS 5-minute candles."})
+        fyers=get_fyers_client()
+        end_day=datetime.now(ZoneInfo("Asia/Kolkata")).date()
+        # Keep the range within FYERS' historical intraday request window.
+        start_day=end_day-timedelta(days=100)
+        up=[]; down=[]; errors=[]; requests_made=0
+        market_open=_is_market_open_ist()
+        for idx,symbol in enumerate(symbols,1):
+            if requests_made: await asyncio.sleep(_VOLUME_PROFILE_INTERVAL)
+            try:
+                raw=await asyncio.to_thread(fyers.history,data={"symbol":f"NSE:{symbol}-EQ","resolution":"5","date_format":"1","range_from":start_day.isoformat(),"range_to":end_day.isoformat(),"cont_flag":"1"})
+                requests_made+=1
+                if not isinstance(raw,dict) or raw.get("s")!="ok":
+                    raise RuntimeError(str(raw.get("message","FYERS history request failed")) if isinstance(raw,dict) else "Invalid FYERS response")
+                row=calculate_volume_profile_row(symbol,raw.get("candles",[]),market_open=market_open)
+                if row:
+                    (up if row["trend"]=="UPTREND" else down).append(row)
+            except Exception as exc:
+                requests_made+=0
+                errors.append({"symbol":symbol,"message":str(exc)[:220]})
+            state.update({"scanned":idx,"progress":round(idx/max(len(symbols),1)*100,1),"matched":len(up)+len(down),"failed":len(errors),"uptrend":up,"downtrend":down,"errors":errors[-50:],"message":f"Processed {idx}/{len(symbols)} stocks · {len(up)} uptrend · {len(down)} downtrend. FYERS request pacing: {_VOLUME_PROFILE_INTERVAL:.1f}s."})
+        # Current LTP only during market hours; outside hours use the latest completed candle close.
+        if market_open:
+            for start in range(0,len(up)+len(down),50):
+                batch=(up+down)[start:start+50]
+                if not batch: continue
+                if requests_made: await asyncio.sleep(_VOLUME_PROFILE_INTERVAL)
+                names=[f"NSE:{x['symbol']}-EQ" for x in batch]
+                try:
+                    q=await asyncio.to_thread(fyers.quotes,data={"symbols":",".join(names)})
+                    requests_made+=1
+                    if isinstance(q,dict) and q.get("s")=="ok":
+                        qm={x.get("n"):x.get("v",{}).get("lp") for x in q.get("d",[]) if isinstance(x,dict)}
+                        for row in batch:
+                            val=qm.get(f"NSE:{row['symbol']}-EQ")
+                            if val is not None and float(val)>0: row["price"]=round(float(val),2)
+                except Exception as exc: errors.append({"symbol":"QUOTE_BATCH","message":str(exc)[:200]})
+        up.sort(key=lambda x:x["symbol"]); down.sort(key=lambda x:x["symbol"])
+        state.update({"status":"completed","progress":100,"scanned":len(symbols),"matched":len(up)+len(down),"failed":len(errors),"uptrend":up,"downtrend":down,"errors":errors[-50:],"completed_at":datetime.utcnow().isoformat(),"message":f"Scan completed: {len(up)} uptrend and {len(down)} downtrend matches."})
+    except Exception as exc:
+        state.update({"status":"failed","message":str(exc),"completed_at":datetime.utcnow().isoformat()})
+
+@app.get("/scanner/volume-profile")
+async def get_volume_profile_scanner():
+    global _VOLUME_PROFILE_TASK
+    if _VOLUME_PROFILE_SCAN["status"] in {"idle","failed"}:
+        _VOLUME_PROFILE_SCAN.update({"status":"running","progress":0,"scanned":0,"matched":0,"failed":0,"uptrend":[],"downtrend":[],"errors":[],"message":"Starting Volume Profile scanner."})
+        _VOLUME_PROFILE_TASK=asyncio.create_task(_run_volume_profile_scan())
+    return {"scanner":"Volume Profile","status":_VOLUME_PROFILE_SCAN["status"],"progressPct":_VOLUME_PROFILE_SCAN["progress"],"scanned":_VOLUME_PROFILE_SCAN["scanned"],"total":_VOLUME_PROFILE_SCAN["total"],"matched":_VOLUME_PROFILE_SCAN["matched"],"failed":_VOLUME_PROFILE_SCAN["failed"],"uptrend":_VOLUME_PROFILE_SCAN["uptrend"],"downtrend":_VOLUME_PROFILE_SCAN["downtrend"],"errors":_VOLUME_PROFILE_SCAN["errors"],"message":_VOLUME_PROFILE_SCAN["message"],"requestIntervalSeconds":_VOLUME_PROFILE_INTERVAL,"profileMethod":"Estimated volume-at-price: each 5-minute candle volume is distributed uniformly across its high-low range."}
+
+@app.post("/scanner/volume-profile/start")
+async def restart_volume_profile_scanner():
+    global _VOLUME_PROFILE_TASK
+    if _VOLUME_PROFILE_TASK and not _VOLUME_PROFILE_TASK.done():
+        return {"status":"running","message":"Volume Profile scan is already running."}
+    _VOLUME_PROFILE_SCAN.update({"status":"running","progress":0,"scanned":0,"matched":0,"failed":0,"uptrend":[],"downtrend":[],"errors":[],"message":"Restarting Volume Profile scanner."})
+    _VOLUME_PROFILE_TASK=asyncio.create_task(_run_volume_profile_scan())
+    return {"status":"running","message":"Volume Profile scan started."}
 
 
 def _map_order_type(order_type: str) -> int:
