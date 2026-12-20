@@ -16,7 +16,8 @@ import re
 import time
 import uuid
 from urllib.request import Request, urlopen
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -794,6 +795,58 @@ async def _run_macd_stochastics_scan() -> None:
                     down_row = await asyncio.to_thread(compute_macd_stochastics_scan_row, symbol, candles, "downtrend")
                     if down_row:
                         state.setdefault("downtrend_results", []).append(down_row)
+
+                    # Session VWAP from actual 5-minute FYERS candles for matched stocks.
+                    if row or down_row:
+                        vwap_candles = []
+                        today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+                        vwap_ranges = [
+                            (today.isoformat(), today.isoformat()),
+                            ((today - timedelta(days=7)).isoformat(), (today - timedelta(days=1)).isoformat()),
+                        ]
+                        for vwap_from, vwap_to in vwap_ranges:
+                            if requests_made:
+                                await asyncio.sleep(_MACD_STOCH_REQUEST_INTERVAL)
+                            try:
+                                vwap_response = await asyncio.to_thread(
+                                    fyers.history,
+                                    data={
+                                        "symbol": f"NSE:{symbol}-EQ",
+                                        "resolution": "5",
+                                        "date_format": "1",
+                                        "range_from": vwap_from,
+                                        "range_to": vwap_to,
+                                        "cont_flag": "1",
+                                    },
+                                )
+                                requests_made += 1
+                                if isinstance(vwap_response, dict) and vwap_response.get("s") == "ok":
+                                    vwap_candles = [x for x in vwap_response.get("candles", []) if isinstance(x, list) and len(x) >= 6]
+                                if vwap_candles:
+                                    break
+                            except Exception as vwap_exc:
+                                requests_made += 1
+                                errors.append({"symbol": symbol, "message": f"Session VWAP history: {str(vwap_exc)[:200]}"})
+                        if vwap_candles:
+                            parsed = []
+                            for candle in vwap_candles:
+                                try:
+                                    local_dt = datetime.fromtimestamp(float(candle[0]), timezone.utc).astimezone(ZoneInfo("Asia/Kolkata"))
+                                    high, low, close, volume = map(float, (candle[2], candle[3], candle[4], candle[5]))
+                                    if volume > 0 and all(math.isfinite(x) for x in (high, low, close, volume)):
+                                        parsed.append((local_dt.date(), (high + low + close) / 3.0, volume))
+                                except (TypeError, ValueError, OverflowError):
+                                    continue
+                            if parsed:
+                                latest_vwap_date = max(item[0] for item in parsed)
+                                session_rows = [item for item in parsed if item[0] == latest_vwap_date]
+                                total_volume = sum(item[2] for item in session_rows)
+                                if total_volume > 0:
+                                    session_vwap = sum(item[1] * item[2] for item in session_rows) / total_volume
+                                    for target_row in (row, down_row):
+                                        if target_row:
+                                            target_row["sessionVwap"] = round(session_vwap, 2)
+                                            target_row["sessionVwapDate"] = latest_vwap_date.isoformat()
                 except Exception as exc:
                     errors.append({"symbol": symbol, "message": f"Indicator calculation: {str(exc)[:250]}"})
 
