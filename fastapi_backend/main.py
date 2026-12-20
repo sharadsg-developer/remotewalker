@@ -731,7 +731,7 @@ async def _run_macd_stochastics_scan() -> None:
         )
         fyers = get_fyers_client()
         end_day = datetime.now().date()
-        start_day = end_day - timedelta(days=365)
+        start_day = end_day - timedelta(days=269)
         # FYERS history requests are split into <= 90-calendar-day windows.
         windows = []
         cursor = start_day
