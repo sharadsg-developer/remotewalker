@@ -166,7 +166,16 @@ def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=N
     # a Previous Day VAL breakdown or weekly/monthly profile containment.
     bearish_supertrend = not st
     bearish_ema = ema20 < ema50
-    sell = bool(not buy and atr_ok and bearish_supertrend and bearish_ema)
+    # Relax Supertrend for downside only when price has independently
+    # broken below the Previous Day VAL. ATR expansion and bearish EMA
+    # alignment remain mandatory; upside qualification is unchanged.
+    below_previous_day_val = price < pday["val"]
+    sell = bool(
+        not buy
+        and atr_ok
+        and bearish_ema
+        and (bearish_supertrend or below_previous_day_val)
+    )
     if not (buy or sell):return None
 
     relaxed_conditions = [
