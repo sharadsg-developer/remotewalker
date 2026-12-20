@@ -678,7 +678,7 @@ _MACD_STOCH_SCAN: Dict[str, Any] = {
     "job_id": None,
     "status": "idle",
     "progress": 0,
-    "total": 220,
+    "total": 0,
     "scanned": 0,
     "matched": 0,
     "failed": 0,
@@ -696,26 +696,63 @@ _MACD_STOCH_REQUEST_INTERVAL = max(
     0.125, float(os.getenv("FYERS_HISTORY_REQUEST_INTERVAL_SECONDS", "0.125"))
 )
 _MACD_STOCH_BATCH_SIZE = 10
-def _fetch_nifty_fno_symbols() -> List[str]:
-    """Build the stock F&O universe from FYERS NSE_FO option contracts."""
+def _fetch_nifty500_symbols() -> List[str]:
+    """Fetch the current official Nifty 500 constituents; fail closed on bad data."""
+    urls = (
+        "https://www.niftyindices.com/IndexConstituent/ind_nifty500list.csv",
+        "https://archives.nseindia.com/content/indices/ind_nifty500list.csv",
+    )
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36",
+        "Accept": "text/csv,application/csv,*/*",
+        "Referer": "https://www.niftyindices.com/",
+    }
+    errors = []
+    for url in urls:
+        try:
+            request = Request(url, headers=headers)
+            with urlopen(request, timeout=20) as response:
+                payload = response.read().decode("utf-8-sig")
+            rows = csv.DictReader(io.StringIO(payload))
+            if not rows.fieldnames or "Symbol" not in rows.fieldnames:
+                raise ValueError("Nifty 500 CSV does not contain the expected Symbol column.")
+            symbols = {
+                str(row.get("Symbol", "")).strip().upper()
+                for row in rows
+                if str(row.get("Symbol", "")).strip()
+                and str(row.get("Series", "EQ")).strip().upper() in {"EQ", "BE"}
+            }
+            if len(symbols) < 450:
+                raise ValueError(f"Nifty 500 constituent CSV returned only {len(symbols)} valid symbols.")
+            return sorted(symbols)
+        except Exception as exc:
+            errors.append(f"{url}: {exc}")
+    raise RuntimeError("Unable to retrieve a valid official Nifty 500 constituent list. " + " | ".join(errors))
+
+
+def _fetch_macd_scanner_universe() -> tuple[List[str], Dict[str, int]]:
+    """Return the deduplicated union of Nifty 500 and current FYERS stock F&O underlyings."""
+    nifty500 = set(_fetch_nifty500_symbols())
     master = _load_fyers_fo_symbol_master("NSE")
-    symbols = set()
+    fno = set()
     excluded_indices = {"NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50"}
-    # FYERS option tickers contain the underlying followed by DDMMM expiry code.
     expiry_pattern = re.compile(r"^([A-Z0-9&-]+?)(?=\d{2}[A-Z]{3})")
     for ticker in master:
         raw = str(ticker).split(":", 1)[-1].upper()
         match = expiry_pattern.search(raw)
-        if not match:
-            continue
-        underlying = match.group(1).strip("-")
-        if underlying and underlying not in excluded_indices:
-            symbols.add(underlying)
-    if not symbols:
+        if match:
+            underlying = match.group(1).strip("-")
+            if underlying and underlying not in excluded_indices:
+                fno.add(underlying)
+    if not fno:
         raise RuntimeError("FYERS NSE_FO Symbol Master did not yield any stock option underlyings.")
-    # Scan every distinct stock underlying present in the current FYERS NSE_FO
-    # symbol master. Do not alphabetically truncate the exchange universe.
-    return sorted(symbols)
+    combined = sorted(nifty500 | fno)
+    return combined, {
+        "nifty500": len(nifty500),
+        "fno": len(fno),
+        "overlap": len(nifty500 & fno),
+        "total": len(combined),
+    }
 
 
 async def _run_macd_stochastics_scan() -> None:
@@ -723,13 +760,15 @@ async def _run_macd_stochastics_scan() -> None:
     global _MACD_STOCH_SCAN
     state = _MACD_STOCH_SCAN
     try:
-        symbols = await asyncio.to_thread(_fetch_nifty_fno_symbols)
+        symbols, universe_counts = await asyncio.to_thread(_fetch_macd_scanner_universe)
         state.update(
             {
                 "total": len(symbols),
+                "universe_counts": universe_counts,
                 "message": (
-                    f"Scanning {len(symbols)} distinct stock underlyings from the FYERS NSE F&O Symbol Master. "
-                    f"History requests run sequentially with a minimum {_MACD_STOCH_REQUEST_INTERVAL:.3f}s pause after each response to protect data integrity and API limits."
+                    f"Scanning the deduplicated union of {universe_counts['nifty500']} Nifty 500 stocks "
+                    f"and {universe_counts['fno']} FYERS F&O stocks ({universe_counts['overlap']} overlaps): "
+                    f"{len(symbols)} unique symbols. History requests remain sequential and rate-limited."
                 ),
             }
         )
@@ -1000,13 +1039,14 @@ async def get_macd_stochastics_scanner():
     return {
         "scanner": "MACD & Stochastics",
         "tableName": "Uptrend Pullbacks and Downtrend Bounce Candidates",
-        "universe": "All distinct stock underlyings in the FYERS NSE F&O symbol master",
+        "universe": "Nifty 500 constituents plus all current FYERS NSE F&O stock underlyings, deduplicated",
         "criteria": ["Weekly MACD(12,26,9) > 0 on last completed week", "Daily Stochastic strict <=20/20; relaxed <=30/35", "Daily BBWP strict 15-75; relaxed 10-85", "Daily PVO strict >+3%; relaxed >0%", "Weekly MACD >0 for uptrend; <0 for downtrend. Downtrend bounce: Stoch K/D >=80, BBWP 15-75, PVO >+3%"],
         "jobId": _MACD_STOCH_SCAN.get("job_id"),
         "status": _MACD_STOCH_SCAN["status"],
         "progressPct": _MACD_STOCH_SCAN["progress"],
         "scanned": _MACD_STOCH_SCAN["scanned"],
         "total": _MACD_STOCH_SCAN["total"],
+        "universeCounts": _MACD_STOCH_SCAN.get("universe_counts", {}),
         "matched": _MACD_STOCH_SCAN["matched"],
         "failed": _MACD_STOCH_SCAN["failed"],
         "results": _MACD_STOCH_SCAN["results"],
@@ -1033,7 +1073,7 @@ async def restart_macd_stochastics_scanner():
         return {
             "scanner": "MACD & Stochastics",
             "tableName": "Uptrend stocks",
-            "universe": "All distinct stock underlyings in the current FYERS NSE_FO Symbol Master",
+            "universe": "Nifty 500 constituents plus all current FYERS NSE F&O stock underlyings, deduplicated",
             "criteria": ["Weekly MACD(12,26,9) > 0 on last completed week", "Daily Stochastic strict <=20/20; relaxed <=30/35", "Daily BBWP strict 15-75; relaxed 10-85", "Daily PVO strict >+3%; relaxed >0%", "Weekly MACD >0 remains mandatory"],
             "jobId": _MACD_STOCH_SCAN.get("job_id"),
             "status": _MACD_STOCH_SCAN["status"],
