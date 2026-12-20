@@ -248,7 +248,7 @@ export default function App() {
 
       {/* Main Workspace — strictly blank with Fyers prompt until connected */}
       <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 lg:px-6 py-6">
-        {!isConnected ? (
+        {!isConnected && activePage !== 'volume-profile' ? (
           <ConnectFyersGate
             onConnect={() => setAuthModalOpen(true)}
             fastApiUrl={authState.fastApiUrl}
@@ -295,7 +295,7 @@ export default function App() {
             )}
 
             {activePage === 'volume-profile' && (
-              <VolumeProfilePage fastApiUrl={authState.fastApiUrl} />
+              <VolumeProfilePage fastApiUrl={authState.fastApiUrl} fyersConnected={isConnected} />
             )}
 
             {activePage === 'bear-call' && (
