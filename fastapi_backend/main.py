@@ -708,9 +708,9 @@ def _fetch_nifty_fno_symbols() -> List[str]:
             symbols.add(underlying)
     if not symbols:
         raise RuntimeError("FYERS NSE_FO Symbol Master did not yield any stock option underlyings.")
-    # The current stock-derivatives universe is expected to be approximately 220 names.
-    # Cap at 220 to match the requested scanner universe.
-    return sorted(symbols)[:220]
+    # Scan every distinct stock underlying present in the current FYERS NSE_FO
+    # symbol master. Do not alphabetically truncate the exchange universe.
+    return sorted(symbols)
 
 
 async def _run_macd_stochastics_scan() -> None:
@@ -731,7 +731,7 @@ async def _run_macd_stochastics_scan() -> None:
         fyers = get_fyers_client()
         # FYERS rejects current/future range_to values. Use the last completed calendar day.
         end_day = datetime.now().date() - timedelta(days=1)
-        start_day = end_day - timedelta(days=269)
+        start_day = end_day - timedelta(days=430)
         # FYERS history requests are split into <= 90-calendar-day windows.
         windows = []
         cursor = start_day
@@ -805,6 +805,45 @@ async def _run_macd_stochastics_scan() -> None:
                     }
                 )
 
+        # Fetch live quote snapshots in bulk so the UI never substitutes
+        # fabricated zero prices or zero-percent changes for missing fields.
+        quote_map: Dict[str, Dict[str, float]] = {}
+        quote_batch_size = 50
+        for quote_start in range(0, len(symbols), quote_batch_size):
+            quote_symbols = symbols[quote_start:quote_start + quote_batch_size]
+            if requests_made:
+                await asyncio.sleep(_MACD_STOCH_REQUEST_INTERVAL)
+            try:
+                quote_response = await asyncio.to_thread(
+                    fyers.quotes,
+                    data={"symbols": ",".join(f"NSE:{name}-EQ" for name in quote_symbols)},
+                )
+                requests_made += 1
+                if isinstance(quote_response, dict) and quote_response.get("s") == "ok":
+                    for quote_row in quote_response.get("d", []):
+                        values = quote_row.get("v", {}) if isinstance(quote_row, dict) else {}
+                        quote_name = str(quote_row.get("n", "")).split(":", 1)[-1].removesuffix("-EQ")
+                        try:
+                            ltp = float(values.get("lp", 0) or 0)
+                            change_pct = float(values.get("chp", 0) or 0)
+                        except (TypeError, ValueError):
+                            continue
+                        if ltp > 0:
+                            quote_map[quote_name] = {"spotPrice": round(ltp, 2), "changePct": round(change_pct, 2)}
+                else:
+                    errors.append({"symbol": "QUOTE_BATCH", "message": str(quote_response.get("message", "FYERS quotes request failed"))[:300] if isinstance(quote_response, dict) else "Invalid FYERS quotes response"})
+            except Exception as exc:
+                requests_made += 1
+                errors.append({"symbol": "QUOTE_BATCH", "message": str(exc)[:300]})
+
+        for result_row in results:
+            quote = quote_map.get(result_row["symbol"])
+            if quote:
+                result_row.update(quote)
+            else:
+                result_row["spotPrice"] = None
+                result_row["changePct"] = None
+
         results.sort(
             key=lambda item: (
                 -item["weeklyMacd"],
@@ -865,8 +904,8 @@ async def get_macd_stochastics_scanner():
     return {
         "scanner": "MACD & Stochastics",
         "tableName": "Uptrend stocks",
-        "universe": "FYERS NSE F&O stock options (maximum 220 underlyings)",
-        "criteria": ["Weekly MACD(12,26,9) MACD line > 0", "Daily Stochastic(14,3,3) %K > 0 and %D > 0"],
+        "universe": "All distinct stock underlyings in the FYERS NSE F&O symbol master",
+        "criteria": ["Weekly MACD(12,26,9) MACD line > 0 (last completed week)", "Daily Stochastic(14,3,3) %K > 0 and %D > 0"],
         "jobId": _MACD_STOCH_SCAN.get("job_id"),
         "status": _MACD_STOCH_SCAN["status"],
         "progressPct": _MACD_STOCH_SCAN["progress"],
