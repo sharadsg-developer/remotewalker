@@ -1145,6 +1145,26 @@ async def _run_volume_profile_scan() -> None:
             start_day=end_day-timedelta(days=100)
         else:
             start_day=end_day-timedelta(days=365)
+        quote_map={}
+        if market_open:
+            quote_batch_size=1000 if callable(getattr(fyers,"quotes_v2",None)) else 50
+            for qstart in range(0,len(symbols),quote_batch_size):
+                qsymbols=[f"NSE:{s}-EQ" for s in symbols[qstart:qstart+quote_batch_size]]
+                try:
+                    if callable(getattr(fyers,"quotes_v2",None)):
+                        q=await asyncio.to_thread(fyers.quotes_v2,data={"symbols":qsymbols})
+                    else:
+                        q=await asyncio.to_thread(fyers.quotes,data={"symbols":",".join(qsymbols)})
+                    requests_made+=1
+                    if isinstance(q,dict) and q.get("s")=="ok":
+                        for item in q.get("d",[]):
+                            if isinstance(item,dict) and item.get("s")=="ok":
+                                try:
+                                    lp=float(item.get("v",{}).get("lp"))
+                                    if lp>0: quote_map[str(item.get("n","")).removesuffix("-EQ").split(":")[-1]]=lp
+                                except (TypeError,ValueError): pass
+                except Exception as exc:
+                    errors.append({"symbol":"QUOTE_BATCH","message":str(exc)[:200]})
         for idx,symbol in enumerate(symbols,1):
             if requests_made: await asyncio.sleep(_VOLUME_PROFILE_INTERVAL)
             try:
@@ -1152,29 +1172,15 @@ async def _run_volume_profile_scan() -> None:
                 requests_made+=1
                 if not isinstance(raw,dict) or raw.get("s")!="ok":
                     raise RuntimeError(str(raw.get("message","FYERS history request failed")) if isinstance(raw,dict) else "Invalid FYERS response")
-                row=calculate_volume_profile_row(symbol,raw.get("candles",[]),market_open=market_open,timeframe=scan_timeframe)
+                live_price=quote_map.get(symbol)
+                if market_open and live_price is None: raise RuntimeError("Live FYERS quote unavailable; excluded instead of using stale candle close.")
+                row=calculate_volume_profile_row(symbol,raw.get("candles",[]),quote_ltp=live_price,market_open=market_open,timeframe=scan_timeframe)
                 if row:
                     (up if row["trend"]=="UPTREND" else down).append(row)
             except Exception as exc:
                 requests_made+=0
                 errors.append({"symbol":symbol,"message":str(exc)[:220]})
             state.update({"scanned":idx,"progress":round(idx/max(len(symbols),1)*100,1),"matched":len(up)+len(down),"failed":len(errors),"uptrend":up,"downtrend":down,"errors":errors[-50:],"message":f"Processed {idx}/{len(symbols)} stocks · {len(up)} uptrend · {len(down)} downtrend. FYERS request pacing: {_VOLUME_PROFILE_INTERVAL:.1f}s."})
-        # Current LTP only during market hours; outside hours use the latest completed candle close.
-        if market_open:
-            for start in range(0,len(up)+len(down),50):
-                batch=(up+down)[start:start+50]
-                if not batch: continue
-                if requests_made: await asyncio.sleep(_VOLUME_PROFILE_INTERVAL)
-                names=[f"NSE:{x['symbol']}-EQ" for x in batch]
-                try:
-                    q=await asyncio.to_thread(fyers.quotes,data={"symbols":",".join(names)})
-                    requests_made+=1
-                    if isinstance(q,dict) and q.get("s")=="ok":
-                        qm={x.get("n"):x.get("v",{}).get("lp") for x in q.get("d",[]) if isinstance(x,dict)}
-                        for row in batch:
-                            val=qm.get(f"NSE:{row['symbol']}-EQ")
-                            if val is not None and float(val)>0: row["price"]=round(float(val),2)
-                except Exception as exc: errors.append({"symbol":"QUOTE_BATCH","message":str(exc)[:200]})
         up.sort(key=lambda x:x["symbol"]); down.sort(key=lambda x:x["symbol"])
         state.update({"status":"completed","progress":100,"scanned":len(symbols),"matched":len(up)+len(down),"failed":len(errors),"uptrend":up,"downtrend":down,"errors":errors[-50:],"completed_at":datetime.utcnow().isoformat(),"message":f"Scan completed: {len(up)} uptrend and {len(down)} downtrend matches."})
     except Exception as exc:
