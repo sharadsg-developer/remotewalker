@@ -582,3 +582,126 @@ def compute_iron_condor_snapshot(
         },
     }
     return snapshot, elapsed_ms
+
+def compute_macd_stochastics_scan_row(
+    symbol: str,
+    candles: List[List[Any]],
+) -> Optional[Dict[str, Any]]:
+    """
+    Evaluate the MACD & Stochastics scanner.
+    Weekly MACD(12,26,9); daily Stochastic(14,3,3), BBWP(7,100,2),
+    and PVO(12,26,9). Returns None when there is insufficient/invalid data
+    or the stock does not meet the relaxed inclusion rules.
+    """
+    df = _candles_to_df(candles)
+    if len(df) < 120:
+        return None
+
+    daily = df.set_index("dt")
+    weekly_close = daily["close"].resample("W-FRI").last().dropna()
+    if len(weekly_close) < 35:
+        return None
+
+    # Weekly MACD (12, 26, 9), using EMA as in common charting platforms.
+    weekly_ema12 = weekly_close.ewm(span=12, adjust=False, min_periods=12).mean()
+    weekly_ema26 = weekly_close.ewm(span=26, adjust=False, min_periods=26).mean()
+    weekly_macd = weekly_ema12 - weekly_ema26
+    weekly_signal = weekly_macd.ewm(span=9, adjust=False, min_periods=9).mean()
+    macd_line = float(weekly_macd.iloc[-1])
+    macd_sig = float(weekly_signal.iloc[-1])
+
+    # Daily slow Stochastic (14,3,3): raw %K smoothed by 3, then %D by 3.
+    low14 = df["low"].rolling(14, min_periods=14).min()
+    high14 = df["high"].rolling(14, min_periods=14).max()
+    spread = (high14 - low14).replace(0, np.nan)
+    raw_k = 100.0 * (df["close"] - low14) / spread
+    stoch_k = raw_k.rolling(3, min_periods=3).mean()
+    stoch_d = stoch_k.rolling(3, min_periods=3).mean()
+    stoch_now = float(stoch_k.iloc[-1])
+    stoch_d_now = float(stoch_d.iloc[-1])
+
+    # BBWP: percentile rank of Bollinger Band width, length 7 / stdev 2,
+    # over the last 100 daily observations. Signal is a 7-period SMA of BBWP.
+    bb_mid = df["close"].rolling(7, min_periods=7).mean()
+    bb_std = df["close"].rolling(7, min_periods=7).std(ddof=0)
+    bb_width = (4.0 * bb_std / bb_mid.replace(0, np.nan)) * 100.0
+    bbwp = bb_width.rolling(100, min_periods=60).apply(
+        lambda values: float(np.count_nonzero(values <= values[-1])) / len(values) * 100.0,
+        raw=True,
+    )
+    bbwp_signal = bbwp.rolling(7, min_periods=7).mean()
+    bbwp_now = float(bbwp.iloc[-1])
+    bbwp_sig = float(bbwp_signal.iloc[-1])
+    bbwp_prev = float(bbwp.iloc[-2]) if len(bbwp) > 1 else bbwp_now
+
+    # Daily PVO(12,26,9), volume oscillator in percent.
+    volume = df["volume"].fillna(0.0)
+    vol_ema12 = volume.ewm(span=12, adjust=False, min_periods=12).mean()
+    vol_ema26 = volume.ewm(span=26, adjust=False, min_periods=26).mean()
+    pvo = 100.0 * (vol_ema12 - vol_ema26) / vol_ema26.replace(0, np.nan)
+    pvo_signal = pvo.ewm(span=9, adjust=False, min_periods=9).mean()
+    pvo_now = float(pvo.iloc[-1])
+    pvo_sig = float(pvo_signal.iloc[-1])
+    pvo_prev = float(pvo.iloc[-2]) if len(pvo) > 1 else pvo_now
+
+    values = [macd_line, macd_sig, stoch_now, stoch_d_now, bbwp_now, bbwp_sig, pvo_now, pvo_sig]
+    if not all(np.isfinite(value) for value in values):
+        return None
+
+    # Strict conditions requested by the user.
+    macd_strict = macd_line > macd_sig and macd_line > 20.0 and macd_sig > 10.0
+    stoch_strict = stoch_now < 40.0
+    bbwp_strict = bbwp_now >= 50.0 and bbwp_now >= bbwp_sig
+    pvo_strict = pvo_now > 0.0 and pvo_now >= pvo_sig
+
+    # Relaxed inclusion rules are explicit and reported, never hidden:
+    # MACD keeps bullish alignment/positive values but relaxes absolute levels;
+    # Stochastic widens from <40 to <50; BBWP accepts rising expansion from 40
+    # and a signal gap of up to 5 percentile points; PVO remains positive but
+    # can be below its signal if it is rising.
+    macd_relaxed = macd_line > macd_sig and macd_line > 0.0 and macd_sig > 0.0
+    stoch_relaxed = stoch_now < 50.0
+    bbwp_relaxed = bbwp_now >= 40.0 and bbwp_now > bbwp_prev and bbwp_now >= (bbwp_sig - 5.0)
+    pvo_relaxed = pvo_now > 0.0 and (pvo_now >= pvo_sig or pvo_now > pvo_prev)
+
+    if not (macd_relaxed and stoch_relaxed and bbwp_relaxed and pvo_relaxed):
+        return None
+
+    relaxed_conditions: List[str] = []
+    if not macd_strict:
+        relaxed_conditions.append("Weekly MACD: positive bullish alignment met, but MACD > 20 and Signal > 10 thresholds relaxed")
+    if not stoch_strict:
+        relaxed_conditions.append("Daily Stochastic: %K < 50 used instead of %K < 40")
+    if not bbwp_strict:
+        relaxed_conditions.append("Daily BBWP: rising percentile >= 40 and within 5 points of its signal accepted instead of >= 50 and above signal")
+    if not pvo_strict:
+        relaxed_conditions.append("Daily PVO: positive and rising accepted although PVO is below its signal")
+
+    expansion_zone = (
+        "Solid expansion" if bbwp_now >= 75.0
+        else "Early expansion" if bbwp_now >= 50.0
+        else "Early expansion (relaxed)"
+    )
+    return {
+        "symbol": symbol,
+        "weeklyMacd": round(macd_line, 3),
+        "weeklyMacdSignal": round(macd_sig, 3),
+        "dailyStochK": round(stoch_now, 2),
+        "dailyStochD": round(stoch_d_now, 2),
+        "dailyBbwp": round(bbwp_now, 2),
+        "dailyBbwpSignal": round(bbwp_sig, 2),
+        "bbwpZone": expansion_zone,
+        "dailyPvo": round(pvo_now, 2),
+        "dailyPvoSignal": round(pvo_sig, 2),
+        "strictMatch": bool(macd_strict and stoch_strict and bbwp_strict and pvo_strict),
+        "relaxedConditions": relaxed_conditions,
+        "relaxedCount": len(relaxed_conditions),
+        "conditionsMet": {
+            "weeklyMacdBullish": True,
+            "dailyStochBelow40": stoch_strict,
+            "dailyBbwpExpansion": bbwp_strict,
+            "dailyPvoPositiveAboveSignal": pvo_strict,
+        },
+        "lastDailyCandle": df["dt"].iloc[-1].strftime("%Y-%m-%d"),
+    }
+
