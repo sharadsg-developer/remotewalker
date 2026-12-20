@@ -7,6 +7,7 @@ import { ConnectFyersGate } from './components/ConnectFyersGate';
 import { GeneralPage } from './pages/GeneralPage';
 import { IronCondorPage } from './pages/IronCondorPage';
 import { UpcomingStrategyPage } from './pages/UpcomingStrategyPage';
+import { MacdStochasticsPage } from './pages/MacdStochasticsPage';
 import type {
   BotConfig,
   DateConfig,
@@ -286,6 +287,10 @@ export default function App() {
                 description="This page is prepared in the navigation for the next build phase. Let us know the exact entry, delta, and risk conditions you want to feed into the AI Condition Evaluation Engine."
                 onNavigate={setActivePage}
               />
+            )}
+
+            {activePage === 'macd-stochastics' && (
+              <MacdStochasticsPage fastApiUrl={authState.fastApiUrl} />
             )}
 
             {activePage === 'bear-call' && (
