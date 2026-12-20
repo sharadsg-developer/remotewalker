@@ -687,10 +687,12 @@ _MACD_STOCH_SCAN: Dict[str, Any] = {
     "message": "Scanner has not been started.",
 }
 _MACD_STOCH_TASK: Optional[asyncio.Task] = None
+# FYERS Standard-plan history allowance is 50 requests/minute.
+# 1.25s spacing stays below that ceiling while reducing the old 3.1s delay.
 _MACD_STOCH_REQUEST_INTERVAL = max(
-    3.1, float(os.getenv("FYERS_HISTORY_REQUEST_INTERVAL_SECONDS", "3.1"))
+    1.25, float(os.getenv("FYERS_HISTORY_REQUEST_INTERVAL_SECONDS", "1.25"))
 )
-_MACD_STOCH_BATCH_SIZE = 3
+_MACD_STOCH_BATCH_SIZE = 10
 def _fetch_nifty_fno_symbols() -> List[str]:
     """Build the stock F&O universe from FYERS NSE_FO option contracts."""
     master = _load_fyers_fo_symbol_master("NSE")
@@ -724,7 +726,7 @@ async def _run_macd_stochastics_scan() -> None:
                 "total": len(symbols),
                 "message": (
                     f"Scanning {len(symbols)} FYERS NSE F&O stocks (maximum 220). "
-                    f"FYERS historical requests are spaced by at least {_MACD_STOCH_REQUEST_INTERVAL:.1f}s."
+                    f"Processing in batches of {_MACD_STOCH_BATCH_SIZE}; FYERS history requests are spaced by at least {_MACD_STOCH_REQUEST_INTERVAL:.2f}s."
                 ),
             }
         )
@@ -800,7 +802,7 @@ async def _run_macd_stochastics_scan() -> None:
                         "errors": errors[-50:],
                         "message": (
                             f"Batch {batch_number}/{total_batches}: processed {index}/{len(symbols)} stocks "
-                            f"({_MACD_STOCH_BATCH_SIZE} stocks maximum per batch)."
+                            f"({_MACD_STOCH_BATCH_SIZE} stocks per batch; request spacing {_MACD_STOCH_REQUEST_INTERVAL:.2f}s)."
                         ),
                     }
                 )
