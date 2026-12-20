@@ -90,20 +90,25 @@ def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=N
     month_key=max((x.year,x.month) for x in month.dt.dt.date)
     pm_df=month[month.dt.dt.date.map(lambda x:(x.year,x.month)==month_key)]
     pday,pweek,pmonth=map(_profile,(pd_df,pw_df,pm_df))
-    if any(p["vah"] is None or p["val"] is None for p in (pday,pweek,pmonth)):return None
+    # Previous-day profile is mandatory; weekly/monthly profiles are informational.
+    if pday["vah"] is None or pday["val"] is None:return None
     a5=_atr(bars,5); a20=_atr(bars,20)
     if pd.isna(a5.iloc[-1]) or pd.isna(a20.iloc[-1]):return None
-    cross=bool(len(bars)>1 and a5.iloc[-2]<=a20.iloc[-2] and a5.iloc[-1]>a20.iloc[-1])
-    atr_ok=bool(cross or (len(bars)>3 and a5.iloc[-1]>a20.iloc[-1] and a5.iloc[-1]>a5.iloc[-2]))
     ema20=bars.close.ewm(span=20,adjust=False,min_periods=20).mean().iloc[-1]
     ema50=bars.close.ewm(span=50,adjust=False,min_periods=50).mean().iloc[-1]
     st=_supertrend(bars)
-    if st is None or pd.isna(ema20) or pd.isna(ema50):return None
+    if pd.isna(ema20) or pd.isna(ema50):return None
     price=float(quote_ltp if market_open and quote_ltp and quote_ltp>0 else bars.close.iloc[-1])
-    narrow_width=pday["vah"]-pday["val"]
-    larger=next((name for name,p in (("Previous Week",pweek),("Previous Month",pmonth)) if p["val"]<=price<=p["vah"] and (p["vah"]-p["val"])>narrow_width),None)
-    buy=bool(st and ema20>ema50 and atr_ok and price>pday["vah"] and larger)
-    sell=bool((not st) and ema20<ema50 and atr_ok and price<pday["val"] and larger)
+
+    # Relaxed classification: two of three directional confirmations are enough.
+    # ATR expansion and a previous-day VAH/VAL breakout are no longer hard gates.
+    up_score=sum((price>float(ema20),float(ema20)>float(ema50),st is True))
+    down_score=sum((price<float(ema20),float(ema20)<float(ema50),st is False))
+    buy=up_score>=2
+    sell=down_score>=2
+    if buy and sell:
+        buy=up_score>=down_score
+        sell=not buy
     if not (buy or sell):return None
     today=bars[bars.dt.dt.date==current_day]
     vwap=float((today.close*today.volume).sum()/today.volume.sum()) if timeframe!="D" and today.volume.sum()>0 else None
@@ -118,7 +123,8 @@ def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=N
     pvo=float(((e12-e26)/e26.replace(0,np.nan)*100).iloc[-1])
     return {"symbol":symbol,"signal":"BUY" if buy else "SELL","trend":"UPTREND" if buy else "DOWNTREND",
       "price":round(price,2),"hourDelta":hour_delta,"previousDay":pday,"previousWeek":pweek,"previousMonth":pmonth,
-      "breaksThrough":f"{larger} VP range after Previous Day {'VAH' if buy else 'VAL'} breakout",
+      "breaksThrough":f"{'Uptrend' if buy else 'Downtrend'}: {max(up_score,down_score)}/3 directional confirmations; profile breakout not required",
+      "trendScore":max(up_score,down_score),
       "sessionVwap":round(vwap,2) if vwap is not None else None,"supertrend":"GREEN" if st else "RED",
       "ema20":round(float(ema20),2),"ema50":round(float(ema50),2),"timeframe":"Daily" if timeframe=="D" else "30-minute" if timeframe=="30" else "5-minute",
       "volumeDelta1hPct":vdelta,"atr5":round(float(a5.iloc[-1]),3),"atr20":round(float(a20.iloc[-1]),3),
