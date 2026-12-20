@@ -68,7 +68,7 @@ def _supertrend(d: pd.DataFrame,n=14,m=3.0)->bool|None:
 
 def calculate_volume_profile_diagnostics(symbol: str,candles:list,quote_ltp:float|None=None,market_open:bool=False,timeframe:str="5")->dict:
     """Return per-symbol bearish-condition diagnostics, including non-matching stocks."""
-    result={"symbol":symbol,"priceBelowVAL":"FAIL","bearishSupertrend":"FAIL","ema20BelowEma50":"FAIL","atrDataAvailable":"NO","volumeProfilesAvailable":"NO"}
+    result={"symbol":symbol,"priceBelowVAL":"FAIL","bearishSupertrend":"FAIL","ema20BelowEma50":"FAIL","atrDataAvailable":"NO","atr5AboveAtr20":"FAIL","volumeProfilesAvailable":"NO","downsideRangeExpansion":"FAIL","rangeExpansionProfiles":[]}
     df=_frame(candles)
     if df.empty:return result
     bars=df.copy()
@@ -99,6 +99,19 @@ def calculate_volume_profile_diagnostics(symbol: str,candles:list,quote_ltp:floa
     a5=_atr(bars,5); a20=_atr(bars,20)
     atr_ok_data=not pd.isna(a5.iloc[-1]) and not pd.isna(a20.iloc[-1])
     result["atrDataAvailable"]="YES" if atr_ok_data else "NO"
+    if atr_ok_data:
+        result["atr5AboveAtr20"]="PASS" if float(a5.iloc[-1])>float(a20.iloc[-1]) else "FAIL"
+    # A downside range expansion passes when the latest candle's low extends
+    # below the VAL of any available previous-day, previous-week, or previous-month profile.
+    latest_candle_low=float(bars.low.iloc[-1])
+    breached_profiles=[
+        name for name,profile in (("Previous Day",pday),("Previous Week",pweek),("Previous Month",pmonth))
+        if profile["val"] is not None and latest_candle_low<float(profile["val"])
+    ]
+    result["rangeExpansionProfiles"]=breached_profiles
+    result["downsideRangeExpansion"]="PASS" if breached_profiles else "FAIL"
+    result["latestCandleLow"]=round(latest_candle_low,2)
+    result["profileVALs"]={name:profile["val"] for name,profile in (("Previous Day",pday),("Previous Week",pweek),("Previous Month",pmonth))}
     ema20=bars.close.ewm(span=20,adjust=False,min_periods=20).mean().iloc[-1]
     ema50=bars.close.ewm(span=50,adjust=False,min_periods=50).mean().iloc[-1]
     if pd.notna(ema20) and pd.notna(ema50):
