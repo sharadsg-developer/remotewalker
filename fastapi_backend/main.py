@@ -682,6 +682,7 @@ _MACD_STOCH_SCAN: Dict[str, Any] = {
     "matched": 0,
     "failed": 0,
     "results": [],
+    "downtrend_results": [],
     "errors": [],
     "started_at": None,
     "completed_at": None,
@@ -787,9 +788,12 @@ async def _run_macd_stochastics_scan() -> None:
 
                 candles = [all_candles[key] for key in sorted(all_candles)]
                 try:
-                    row = await asyncio.to_thread(compute_macd_stochastics_scan_row, symbol, candles)
+                    row = await asyncio.to_thread(compute_macd_stochastics_scan_row, symbol, candles, "uptrend")
                     if row:
                         results.append(row)
+                    down_row = await asyncio.to_thread(compute_macd_stochastics_scan_row, symbol, candles, "downtrend")
+                    if down_row:
+                        state.setdefault("downtrend_results", []).append(down_row)
                 except Exception as exc:
                     errors.append({"symbol": symbol, "message": f"Indicator calculation: {str(exc)[:250]}"})
 
@@ -800,6 +804,7 @@ async def _run_macd_stochastics_scan() -> None:
                         "matched": len(results),
                         "failed": len(errors),
                         "results": results,
+                        "downtrendResults": state.get("downtrend_results", []),
                         "errors": errors[-50:],
                         "message": (
                             f"Processed {index}/{len(symbols)} stocks; {len(results)} qualified. "
@@ -862,7 +867,7 @@ async def _run_macd_stochastics_scan() -> None:
                 requests_made += 1
                 errors.append({"symbol": "QUOTE_BATCH", "message": str(exc)[:300]})
 
-        for result_row in results:
+        for result_row in results + state.get("downtrend_results", []):
             quote = quote_map.get(result_row["symbol"])
             if quote:
                 result_row.update(quote)
@@ -870,24 +875,21 @@ async def _run_macd_stochastics_scan() -> None:
                 result_row["spotPrice"] = None
                 result_row["changePct"] = None
 
-        results.sort(
-            key=lambda item: (
-                -item["weeklyMacd"],
-                -item["dailyStochK"],
-                -item["dailyStochD"],
-                item["symbol"],
-            )
+        results.sort(key=lambda item: (-item["weeklyMacd"], item["symbol"]))
+        state.get("downtrend_results", []).sort(
+            key=lambda item: (item["weeklyMacd"], -item["dailyStochK"], -item["dailyStochD"], item["symbol"])
         )
         state.update(
             {
                 "status": "completed",
                 "progress": 100,
                 "results": results,
-                "matched": len(results),
+                "downtrend_results": state.get("downtrend_results", []),
+                "matched": len(results) + len(state.get("downtrend_results", [])),
                 "failed": len(errors),
                 "errors": errors[-50:],
                 "completed_at": datetime.utcnow().isoformat(),
-                "message": f"Scan completed. {len(results)} candidates passed weekly MACD, daily oversold Stochastic, BBWP expansion and PVO > +3%.",
+                "message": f"Scan completed. {len(results)} uptrend pullback and {len(state.get('downtrend_results', []))} downtrend bounce candidates matched FYERS rules.",
             }
         )
     except Exception as exc:
@@ -920,6 +922,7 @@ async def get_macd_stochastics_scanner():
                 "matched": 0,
                 "failed": 0,
                 "results": [],
+                "downtrend_results": [],
                 "errors": [],
                 "started_at": datetime.utcnow().isoformat(),
                 "completed_at": None,
@@ -929,9 +932,9 @@ async def get_macd_stochastics_scanner():
         _MACD_STOCH_TASK = asyncio.create_task(_run_macd_stochastics_scan())
     return {
         "scanner": "MACD & Stochastics",
-        "tableName": "Weekly Uptrend / Daily Pullback Candidates",
+        "tableName": "Uptrend Pullbacks and Downtrend Bounce Candidates",
         "universe": "All distinct stock underlyings in the FYERS NSE F&O symbol master",
-        "criteria": ["Weekly MACD(12,26,9) > 0 on last completed week", "Daily Stochastic strict <=20/20; relaxed <=30/35", "Daily BBWP strict 15-75; relaxed 10-85", "Daily PVO strict >+3%; relaxed >0%", "Weekly MACD >0 remains mandatory"],
+        "criteria": ["Weekly MACD(12,26,9) > 0 on last completed week", "Daily Stochastic strict <=20/20; relaxed <=30/35", "Daily BBWP strict 15-75; relaxed 10-85", "Daily PVO strict >+3%; relaxed >0%", "Weekly MACD >0 for uptrend; <0 for downtrend. Downtrend bounce: Stoch K/D >=80, BBWP 15-75, PVO >+3%"],
         "jobId": _MACD_STOCH_SCAN.get("job_id"),
         "status": _MACD_STOCH_SCAN["status"],
         "progressPct": _MACD_STOCH_SCAN["progress"],
@@ -940,6 +943,8 @@ async def get_macd_stochastics_scanner():
         "matched": _MACD_STOCH_SCAN["matched"],
         "failed": _MACD_STOCH_SCAN["failed"],
         "results": _MACD_STOCH_SCAN["results"],
+        "downtrendResults": _MACD_STOCH_SCAN.get("downtrend_results", []),
+        "downtrendCount": len(_MACD_STOCH_SCAN.get("downtrend_results", [])),
         "errors": _MACD_STOCH_SCAN["errors"],
         "strictCount": sum(1 for row in _MACD_STOCH_SCAN["results"] if row.get("matchType") == "strict"),
         "relaxedCount": sum(1 for row in _MACD_STOCH_SCAN["results"] if row.get("matchType") == "relaxed"),
@@ -971,6 +976,8 @@ async def restart_macd_stochastics_scanner():
             "matched": _MACD_STOCH_SCAN["matched"],
             "failed": _MACD_STOCH_SCAN["failed"],
             "results": _MACD_STOCH_SCAN["results"],
+            "downtrendResults": _MACD_STOCH_SCAN.get("downtrend_results", []),
+            "downtrendCount": len(_MACD_STOCH_SCAN.get("downtrend_results", [])),
             "errors": _MACD_STOCH_SCAN["errors"],
             "strictCount": sum(1 for row in _MACD_STOCH_SCAN["results"] if row.get("matchType") == "strict"),
         "relaxedCount": sum(1 for row in _MACD_STOCH_SCAN["results"] if row.get("matchType") == "relaxed"),
@@ -988,6 +995,7 @@ async def restart_macd_stochastics_scanner():
             "matched": 0,
             "failed": 0,
             "results": [],
+            "downtrend_results": [],
             "errors": [],
             "started_at": datetime.utcnow().isoformat(),
             "completed_at": None,
