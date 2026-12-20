@@ -1,4 +1,4 @@
-export type PageId = 'general' | 'iron-condor' | 'bull-put' | 'bear-call' | 'macd-stochastics';
+export type PageId = 'general' | 'iron-condor' | 'bull-put' | 'bear-call' | 'macd-stochastics' | 'volume-profile';
 
 export type DataSourceMode = 'fastapi';
 
