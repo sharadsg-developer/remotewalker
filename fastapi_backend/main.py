@@ -1182,7 +1182,7 @@ async def _run_volume_profile_scan() -> None:
                     (up if row["trend"]=="UPTREND" else down).append(row)
             except Exception as exc:
                 requests_made+=0
-                diagnostics.append({"symbol":symbol,"priceBelowVAL":"FAIL","bearishSupertrend":"FAIL","ema20BelowEma50":"FAIL","atrDataAvailable":"NO","volumeProfilesAvailable":"NO","atr5AboveAtr20":"FAIL","downsideRangeExpansion":"FAIL","rangeExpansionProfiles":[],"dataError":str(exc)[:220]})
+                diagnostics.append({"symbol":symbol,"priceBelowPreviousDayVAL":"FAIL","bearishSupertrend":"FAIL","ema20BelowEma50":"FAIL","atrDataAvailable":"NO","volumeProfilesAvailable":"NO","atr5AboveAtr20":"FAIL","downsideRangeExpansion":"FAIL","rangeExpansionProfiles":[],"dataError":str(exc)[:220]})
                 errors.append({"symbol":symbol,"message":str(exc)[:220]})
             atr_pass_count=sum(1 for d in diagnostics if d.get("atr5AboveAtr20")=="PASS")
             range_pass_count=sum(1 for d in diagnostics if d.get("downsideRangeExpansion")=="PASS")
