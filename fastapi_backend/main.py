@@ -1129,21 +1129,28 @@ async def _run_volume_profile_scan() -> None:
     try:
         symbols=await asyncio.to_thread(_fetch_nifty500_symbols)
         symbols=symbols[:500]
-        state.update({"total":len(symbols),"message":f"Scanning {len(symbols)} official Nifty 500 constituents using FYERS 5-minute candles."})
+        state.update({"total":len(symbols),"message":f"Scanning {len(symbols)} official Nifty 500 constituents using FYERS {scan_timeframe} candles."})
         fyers=get_fyers_client()
         end_day=datetime.now(ZoneInfo("Asia/Kolkata")).date()
         # Keep the range within FYERS' historical intraday request window.
         start_day=end_day-timedelta(days=100)
         up=[]; down=[]; errors=[]; requests_made=0
         market_open=_is_market_open_ist()
+        scan_timeframe="5" if market_open else "D"
+        # Intraday 5-minute candles while NSE is open; daily candles after close,
+        # on weekends and exchange holidays. Use the appropriate FYERS history interval.
+        if market_open:
+            start_day=end_day-timedelta(days=100)
+        else:
+            start_day=end_day-timedelta(days=365)
         for idx,symbol in enumerate(symbols,1):
             if requests_made: await asyncio.sleep(_VOLUME_PROFILE_INTERVAL)
             try:
-                raw=await asyncio.to_thread(fyers.history,data={"symbol":f"NSE:{symbol}-EQ","resolution":"5","date_format":"1","range_from":start_day.isoformat(),"range_to":end_day.isoformat(),"cont_flag":"1"})
+                raw=await asyncio.to_thread(fyers.history,data={"symbol":f"NSE:{symbol}-EQ","resolution":scan_timeframe,"date_format":"1","range_from":start_day.isoformat(),"range_to":end_day.isoformat(),"cont_flag":"1"})
                 requests_made+=1
                 if not isinstance(raw,dict) or raw.get("s")!="ok":
                     raise RuntimeError(str(raw.get("message","FYERS history request failed")) if isinstance(raw,dict) else "Invalid FYERS response")
-                row=calculate_volume_profile_row(symbol,raw.get("candles",[]),market_open=market_open)
+                row=calculate_volume_profile_row(symbol,raw.get("candles",[]),market_open=market_open,timeframe=scan_timeframe)
                 if row:
                     (up if row["trend"]=="UPTREND" else down).append(row)
             except Exception as exc:
@@ -1177,7 +1184,7 @@ async def get_volume_profile_scanner():
     if _VOLUME_PROFILE_SCAN["status"] in {"idle","failed"}:
         _VOLUME_PROFILE_SCAN.update({"status":"running","progress":0,"scanned":0,"matched":0,"failed":0,"uptrend":[],"downtrend":[],"errors":[],"message":"Starting Volume Profile scanner."})
         _VOLUME_PROFILE_TASK=asyncio.create_task(_run_volume_profile_scan())
-    return {"scanner":"Volume Profile","status":_VOLUME_PROFILE_SCAN["status"],"progressPct":_VOLUME_PROFILE_SCAN["progress"],"scanned":_VOLUME_PROFILE_SCAN["scanned"],"total":_VOLUME_PROFILE_SCAN["total"],"matched":_VOLUME_PROFILE_SCAN["matched"],"failed":_VOLUME_PROFILE_SCAN["failed"],"uptrend":_VOLUME_PROFILE_SCAN["uptrend"],"downtrend":_VOLUME_PROFILE_SCAN["downtrend"],"errors":_VOLUME_PROFILE_SCAN["errors"],"message":_VOLUME_PROFILE_SCAN["message"],"requestIntervalSeconds":_VOLUME_PROFILE_INTERVAL,"profileMethod":"Estimated volume-at-price: each 5-minute candle volume is distributed uniformly across its high-low range."}
+    return {"scanner":"Volume Profile","status":_VOLUME_PROFILE_SCAN["status"],"progressPct":_VOLUME_PROFILE_SCAN["progress"],"scanned":_VOLUME_PROFILE_SCAN["scanned"],"total":_VOLUME_PROFILE_SCAN["total"],"matched":_VOLUME_PROFILE_SCAN["matched"],"failed":_VOLUME_PROFILE_SCAN["failed"],"uptrend":_VOLUME_PROFILE_SCAN["uptrend"],"downtrend":_VOLUME_PROFILE_SCAN["downtrend"],"errors":_VOLUME_PROFILE_SCAN["errors"],"message":_VOLUME_PROFILE_SCAN["message"],"requestIntervalSeconds":_VOLUME_PROFILE_INTERVAL,"timeframe":"5-minute" if _is_market_open_ist() else "Daily","profileMethod":"Estimated volume-at-price: candle volume is distributed uniformly across its high-low range."}
 
 @app.post("/scanner/volume-profile/start")
 async def restart_volume_profile_scanner():
