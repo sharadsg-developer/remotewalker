@@ -928,6 +928,20 @@ async def _run_macd_stochastics_scan() -> None:
                 result_row["spotPrice"] = None
                 result_row["changePct"] = None
 
+            is_uptrend = result_row.get("trendDirection") == "uptrend"
+            spot = result_row.get("spotPrice")
+            vwap = result_row.get("sessionVwap")
+            ema20 = result_row.get("ema20")
+            ema50 = result_row.get("ema50")
+            result_row["priceVsVwap"] = (
+                (spot > vwap if is_uptrend else spot < vwap)
+                if spot is not None and vwap is not None else None
+            )
+            result_row["emaTrendAligned"] = (
+                (ema20 > ema50 if is_uptrend else ema20 < ema50)
+                if ema20 is not None and ema50 is not None else None
+            )
+
         results.sort(key=lambda item: (-item["weeklyMacd"], item["symbol"]))
         state.get("downtrend_results", []).sort(
             key=lambda item: (item["weeklyMacd"], -item["dailyStochK"], -item["dailyStochD"], item["symbol"])
