@@ -690,6 +690,7 @@ _MACD_STOCH_TASK: Optional[asyncio.Task] = None
 _MACD_STOCH_REQUEST_INTERVAL = max(
     3.1, float(os.getenv("FYERS_HISTORY_REQUEST_INTERVAL_SECONDS", "3.1"))
 )
+_MACD_STOCH_BATCH_SIZE = 3
 def _fetch_nifty_fno_symbols() -> List[str]:
     """Build the stock F&O universe from FYERS NSE_FO option contracts."""
     master = _load_fyers_fo_symbol_master("NSE")
@@ -742,58 +743,67 @@ async def _run_macd_stochastics_scan() -> None:
         results: List[Dict[str, Any]] = []
         errors: List[Dict[str, str]] = []
         requests_made = 0
-        for index, symbol in enumerate(symbols, start=1):
-            all_candles: Dict[int, List[Any]] = {}
-            for range_from, range_to in windows:
-                if requests_made:
-                    await asyncio.sleep(_MACD_STOCH_REQUEST_INTERVAL)
-                try:
-                    response = await asyncio.to_thread(
-                        fyers.history,
-                        data={
-                            "symbol": f"NSE:{symbol}-EQ",
-                            "resolution": "D",
-                            "date_format": "1",
-                            "range_from": range_from,
-                            "range_to": range_to,
-                            "cont_flag": "1",
-                        },
-                    )
-                    requests_made += 1
-                    if isinstance(response, dict) and response.get("s") == "ok":
-                        for candle in response.get("candles", []):
-                            if isinstance(candle, list) and len(candle) >= 6:
-                                all_candles[int(candle[0])] = candle[:6]
-                    else:
-                        errors.append(
-                            {
-                                "symbol": symbol,
-                                "message": str(response.get("message", "FYERS history request failed"))
-                                if isinstance(response, dict) else "Invalid FYERS history response",
-                            }
+        total_batches = (len(symbols) + _MACD_STOCH_BATCH_SIZE - 1) // _MACD_STOCH_BATCH_SIZE
+        for batch_start in range(0, len(symbols), _MACD_STOCH_BATCH_SIZE):
+            batch_symbols = symbols[batch_start:batch_start + _MACD_STOCH_BATCH_SIZE]
+            batch_number = batch_start // _MACD_STOCH_BATCH_SIZE + 1
+            for symbol_offset, symbol in enumerate(batch_symbols, start=1):
+                index = batch_start + symbol_offset
+                all_candles: Dict[int, List[Any]] = {}
+                for range_from, range_to in windows:
+                    if requests_made:
+                        await asyncio.sleep(_MACD_STOCH_REQUEST_INTERVAL)
+                    try:
+                        response = await asyncio.to_thread(
+                            fyers.history,
+                            data={
+                                "symbol": f"NSE:{symbol}-EQ",
+                                "resolution": "D",
+                                "date_format": "1",
+                                "range_from": range_from,
+                                "range_to": range_to,
+                                "cont_flag": "1",
+                            },
                         )
+                        requests_made += 1
+                        if isinstance(response, dict) and response.get("s") == "ok":
+                            for candle in response.get("candles", []):
+                                if isinstance(candle, list) and len(candle) >= 6:
+                                    all_candles[int(candle[0])] = candle[:6]
+                        else:
+                            errors.append(
+                                {
+                                    "symbol": symbol,
+                                    "message": str(response.get("message", "FYERS history request failed"))
+                                    if isinstance(response, dict) else "Invalid FYERS history response",
+                                }
+                            )
+                    except Exception as exc:
+                        requests_made += 1
+                        errors.append({"symbol": symbol, "message": str(exc)[:300]})
+
+                candles = [all_candles[key] for key in sorted(all_candles)]
+                try:
+                    row = await asyncio.to_thread(compute_macd_stochastics_scan_row, symbol, candles)
+                    if row:
+                        results.append(row)
                 except Exception as exc:
-                    requests_made += 1
-                    errors.append({"symbol": symbol, "message": str(exc)[:300]})
+                    errors.append({"symbol": symbol, "message": f"Indicator calculation: {str(exc)[:250]}"})
 
-            candles = [all_candles[key] for key in sorted(all_candles)]
-            try:
-                row = await asyncio.to_thread(compute_macd_stochastics_scan_row, symbol, candles)
-                if row:
-                    results.append(row)
-            except Exception as exc:
-                errors.append({"symbol": symbol, "message": f"Indicator calculation: {str(exc)[:250]}"})
-
-            state.update(
-                {
-                    "scanned": index,
-                    "progress": round(index / max(len(symbols), 1) * 100, 1),
-                    "matched": len(results),
-                    "failed": len(errors),
-                    "results": results,
-                    "errors": errors[-50:],
-                }
-            )
+                state.update(
+                    {
+                        "scanned": index,
+                        "progress": round(index / max(len(symbols), 1) * 100, 1),
+                        "matched": len(results),
+                        "failed": len(errors),
+                        "results": results,
+                        "errors": errors[-50:],
+                    "message": (
+                        f"Batch {batch_number}/{total_batches}: processed {index}/{len(symbols)} stocks "
+                        f"({_MACD_STOCH_BATCH_SIZE} stocks maximum per batch)."
+                    ),
+                    }
+                )
 
         results.sort(
             key=lambda item: (
