@@ -588,11 +588,13 @@ def compute_macd_stochastics_scan_row(
     candles: List[List[Any]],
 ) -> Optional[Dict[str, Any]]:
     """
-    Uptrend stock filter:
-      - Weekly MACD(12,26,9) MACD line must be above zero.
-      - Daily slow Stochastic(14,3,3) %K and %D must both be above zero.
-    No MACD/signal crossover, BBWP, PVO, or upper/lower oscillator thresholds
-    are applied. Returns None only for insufficient/invalid data or a failed rule.
+    Weekly-trend / daily-pullback filter:
+      - Weekly MACD(12,26,9) MACD line must be above zero on the last
+        completed weekly candle (weekly uptrend filter).
+      - Daily slow Stochastic(14,3,3) %K AND %D must both be <= 20
+        on the latest completed daily candle (oversold correction filter).
+    MACD/signal crossover is informational only, not a selection condition.
+    Returns None for insufficient/invalid data or a failed selection rule.
     """
     df = _candles_to_df(candles)
     if len(df) < 25:
@@ -628,9 +630,9 @@ def compute_macd_stochastics_scan_row(
     if not all(np.isfinite(value) for value in values):
         return None
 
-    macd_positive = macd_line > 0.0
-    stochastic_positive = stoch_k_now > 0.0 and stoch_d_now > 0.0
-    if not (macd_positive and stochastic_positive):
+    weekly_uptrend = macd_line > 0.0
+    daily_oversold = stoch_k_now <= 20.0 and stoch_d_now <= 20.0
+    if not (weekly_uptrend and daily_oversold):
         return None
 
     return {
@@ -639,8 +641,9 @@ def compute_macd_stochastics_scan_row(
         "weeklyMacdSignal": round(macd_sig, 4),
         "dailyStochK": round(stoch_k_now, 2),
         "dailyStochD": round(stoch_d_now, 2),
-        "weeklyMacdPositive": macd_positive,
-        "dailyStochPositive": stochastic_positive,
+        "weeklyMacdPositive": weekly_uptrend,
+        "dailyStochOversold": daily_oversold,
+        "dailyStochOversoldThreshold": 20.0,
         "lastDailyCandle": df["dt"].iloc[-1].strftime("%Y-%m-%d"),
         "lastCompletedWeeklyCandle": weekly_close.index[-1].strftime("%Y-%m-%d"),
     }
