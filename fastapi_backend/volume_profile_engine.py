@@ -65,6 +65,48 @@ def _supertrend(d: pd.DataFrame,n=14,m=3.0)->bool|None:
         elif not trend and d.close.iloc[i]>final_u.iloc[i]: trend=True
     return trend
 
+
+def calculate_volume_profile_diagnostics(symbol: str,candles:list,quote_ltp:float|None=None,market_open:bool=False,timeframe:str="5")->dict:
+    """Return per-symbol bearish-condition diagnostics, including non-matching stocks."""
+    result={"symbol":symbol,"priceBelowVAL":"FAIL","bearishSupertrend":"FAIL","ema20BelowEma50":"FAIL","atrDataAvailable":"NO","volumeProfilesAvailable":"NO"}
+    df=_frame(candles)
+    if df.empty:return result
+    bars=df.copy()
+    if len(bars)<55:return result
+    dates=sorted(bars.dt.dt.date.unique())
+    if len(dates)<3:return result
+    current_day=dates[-1]
+    prev=bars[bars.dt.dt.date<current_day]
+    if prev.empty:return result
+    prev_day=max(prev.dt.dt.date)
+    pd_df=prev[prev.dt.dt.date==prev_day]
+    week_start=current_day-pd.Timedelta(days=current_day.weekday())
+    week=bars[bars.dt.dt.date<week_start]
+    month_start=current_day.replace(day=1)
+    month=bars[bars.dt.dt.date<month_start]
+    pw_df=week[week.dt.dt.date>=max(week.dt.dt.date)-pd.Timedelta(days=max(week.dt.dt.date).weekday())] if not week.empty else week
+    if not month.empty:
+        month_key=max((x.year,x.month) for x in month.dt.dt.date)
+        pm_df=month[month.dt.dt.date.map(lambda x:(x.year,x.month)==month_key)]
+    else: pm_df=month
+    pday,pweek,pmonth=map(_profile,(pd_df,pw_df,pm_df))
+    day_ok=pday["vah"] is not None and pday["val"] is not None
+    all_profiles_ok=all(p["vah"] is not None and p["val"] is not None for p in (pday,pweek,pmonth))
+    result["volumeProfilesAvailable"]="YES" if all_profiles_ok else "NO"
+    if day_ok:
+        price=float(quote_ltp if market_open and quote_ltp and quote_ltp>0 else bars.close.iloc[-1])
+        result["priceBelowVAL"]="PASS" if price<pday["val"] else "FAIL"
+    a5=_atr(bars,5); a20=_atr(bars,20)
+    atr_ok_data=not pd.isna(a5.iloc[-1]) and not pd.isna(a20.iloc[-1])
+    result["atrDataAvailable"]="YES" if atr_ok_data else "NO"
+    ema20=bars.close.ewm(span=20,adjust=False,min_periods=20).mean().iloc[-1]
+    ema50=bars.close.ewm(span=50,adjust=False,min_periods=50).mean().iloc[-1]
+    if pd.notna(ema20) and pd.notna(ema50):
+        result["ema20BelowEma50"]="PASS" if ema20<ema50 else "FAIL"
+    st=_supertrend(bars)
+    if st is not None: result["bearishSupertrend"]="PASS" if not st else "FAIL"
+    return result
+
 def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=None,market_open:bool=False,timeframe:str="5")->dict|None:
     df=_frame(candles)
     if df.empty:return None
