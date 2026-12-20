@@ -90,7 +90,9 @@ def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=N
     month_key=max((x.year,x.month) for x in month.dt.dt.date)
     pm_df=month[month.dt.dt.date.map(lambda x:(x.year,x.month)==month_key)]
     pday,pweek,pmonth=map(_profile,(pd_df,pw_df,pm_df))
-    if any(p["vah"] is None or p["val"] is None for p in (pday,pweek,pmonth)):return None
+    # Previous-day profile is required for the strict upside breakout.
+    # Weekly/monthly profiles are optional so they cannot block downside candidates.
+    if pday["vah"] is None or pday["val"] is None:return None
     a5=_atr(bars,5); a20=_atr(bars,20)
     if pd.isna(a5.iloc[-1]) or pd.isna(a20.iloc[-1]):return None
     cross=bool(len(bars)>1 and a5.iloc[-2]<=a20.iloc[-2] and a5.iloc[-1]>a20.iloc[-1])
@@ -101,26 +103,24 @@ def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=N
     if st is None or pd.isna(ema20) or pd.isna(ema50):return None
     price=float(quote_ltp if market_open and quote_ltp and quote_ltp>0 else bars.close.iloc[-1])
     narrow_width=pday["vah"]-pday["val"]
-    larger=next((name for name,p in (("Previous Week",pweek),("Previous Month",pmonth)) if p["val"]<=price<=p["vah"] and (p["vah"]-p["val"])>narrow_width),None)
+    larger=next((name for name,p in (("Previous Week",pweek),("Previous Month",pmonth)) if p["vah"] is not None and p["val"] is not None and p["val"]<=price<=p["vah"] and (p["vah"]-p["val"])>narrow_width),None)
     buy=bool(st and ema20>ema50 and atr_ok and price>pday["vah"] and larger)
 
-    # Upside qualification remains unchanged. Downside-only rules explicitly
-    # remove the ATR expansion and larger weekly/monthly profile-range gates.
-    # A downside candidate still needs bearish Supertrend, bearish EMA alignment,
-    # and a close below the Previous Day VAL.
-    val_breakdown = price < pday["val"]
+    # Upside qualification remains unchanged. Downside candidates retain the
+    # ATR expansion/crossover gate and bearish trend checks, but do not require
+    # a Previous Day VAL breakdown or weekly/monthly profile containment.
     bearish_supertrend = not st
     bearish_ema = ema20 < ema50
-    sell = bool(not buy and val_breakdown and bearish_supertrend and bearish_ema)
+    sell = bool(not buy and atr_ok and bearish_supertrend and bearish_ema)
     if not (buy or sell):return None
 
     relaxed_conditions = [
-        "ATR expansion filter removed for downside candidates; ATR expansion is not required.",
-        "Previous Week/Month larger profile-range containment filter removed for downside candidates.",
+        "Previous Day VAL breakdown requirement removed for downside candidates.",
+        "Previous Week/Month profile-range containment requirement removed for downside candidates.",
     ] if sell else []
     reasoning = (
         "RELAXED DOWNSIDE CANDIDATE. " + " ".join(relaxed_conditions) +
-        " Retained bearish checks passed: price below Previous Day VAL, Supertrend bearish, and EMA20 below EMA50."
+        " Retained checks passed: ATR expansion/crossover (ATR5 above ATR20), bearish Supertrend, and EMA20 below EMA50."
         if sell else
         "STRICT: all original upside conditions passed."
     )
