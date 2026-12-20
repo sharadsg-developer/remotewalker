@@ -1129,7 +1129,7 @@ async def _run_volume_profile_scan() -> None:
     try:
         symbols=await asyncio.to_thread(_fetch_nifty500_symbols)
         symbols=symbols[:500]
-        state.update({"total":len(symbols),"message":f"Scanning {len(symbols)} official Nifty 500 constituents using FYERS {scan_timeframe} candles."})
+        state.update({"total":len(symbols),"message":f"Preparing FYERS history for {len(symbols)} official Nifty 500 constituents."})
         fyers=get_fyers_client()
         today_ist=datetime.now(ZoneInfo("Asia/Kolkata")).date()
         market_open=_is_market_open_ist()
