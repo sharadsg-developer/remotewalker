@@ -797,7 +797,7 @@ async def _run_macd_stochastics_scan() -> None:
                         "matched": len(results),
                         "failed": len(errors),
                         "results": results,
-                            "errors": errors[-50:],
+                        "errors": errors[-50:],
                         "message": (
                             f"Batch {batch_number}/{total_batches}: processed {index}/{len(symbols)} stocks "
                             f"({_MACD_STOCH_BATCH_SIZE} stocks maximum per batch)."
