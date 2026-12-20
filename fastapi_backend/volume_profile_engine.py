@@ -67,68 +67,61 @@ def _supertrend(d: pd.DataFrame,n=14,m=3.0)->bool|None:
 
 def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=None,market_open:bool=False,timeframe:str="5")->dict|None:
     df=_frame(candles)
-    if len(df)<60:return None
-    now=df.dt.iloc[-1].date()
-    today=df[df.dt.dt.date==now]
-    prev=df[df.dt.dt.date<now]
-    if today.empty or prev.empty:return None
-    prev_day=prev.dt.dt.date.max()
-    pd_df=prev[prev.dt.dt.date==prev_day]
-    # Use completed calendar week/month only; exclude current week/month.
-    week_start=now-pd.Timedelta(days=now.weekday())
-    week=prev[prev.dt.dt.date<week_start]
-    if week.empty: return None
-    prev_week_end=week.dt.dt.date.max()
-    prev_week_start=prev_week_end-pd.Timedelta(days=prev_week_end.weekday())
-    pw_df=week[week.dt.dt.date>=prev_week_start]
-    month_start=now.replace(day=1)
-    month=prev[prev.dt.dt.date<month_start]
-    if month.empty:return None
-    pm_key=max((x.year,x.month) for x in month.dt.dt.date)
-    pm_df=month[month.dt.dt.date.map(lambda x:(x.year,x.month)==pm_key)]
-    pday,pweek,pmonth=map(_profile,(pd_df,pw_df,pm_df))
-    # Completed daily bars from available 5-minute candles.
-    daily=df.set_index("dt").resample("1D").agg({"open":"first","high":"max","low":"min","close":"last","volume":"sum"}).dropna()
-    daily=daily[daily.index.dayofweek<5]
-    st=_supertrend(daily)
-    # Intraday ATR and volume indicators.
-    a5=_atr(df,5); a20=_atr(df,20)
-    atr5=float(a5.iloc[-1]); atr20=float(a20.iloc[-1])
-    cross=bool(len(a5)>1 and a5.iloc[-2]<=a20.iloc[-2] and atr5>atr20)
-    atr_up=bool(len(a5)>3 and a5.iloc[-1]>a5.iloc[-2]>a5.iloc[-3])
-    # Volume delta = latest 12 bars vs preceding 12 bars, percentage.
-    vnow=float(bars.volume.tail(12).sum()); vold=float(bars.volume.iloc[-24:-12].sum())
-    vdelta=((vnow-vold)/vold*100) if vold>0 else None
-    last=df.iloc[-1]; price=float(quote_ltp if market_open and quote_ltp and quote_ltp>0 else last.close)
-    vwap=float((today.close*today.volume).sum()/today.volume.sum()) if today.volume.sum()>0 else None
-    ema50=float(daily.close.ewm(span=50,adjust=False,min_periods=50).mean().iloc[-1]) if len(daily)>=50 else None
-    # Three consecutive rising volume bars and directional closes.
-    tail=df.tail(3)
-    rising_vol=bool(len(tail)==3 and tail.volume.iloc[0]<tail.volume.iloc[1]<tail.volume.iloc[2])
-    buying=bool(rising_vol and (tail.close.diff().dropna()>0).all())
-    selling=bool(rising_vol and (tail.close.diff().dropna()<0).all())
-    # BBWP(7,100,2): 20-bar BB width percentile over 100 widths, SMA 7.
-    mid=df.close.rolling(20).mean(); sd=df.close.rolling(20).std(ddof=0)
-    width=(4*2.0*sd/mid.replace(0,np.nan))*100
-    raw=width.rolling(100).apply(lambda x:100*np.count_nonzero(x<=x[-1])/len(x),raw=True)
-    bbwp=float(raw.rolling(7).mean().iloc[-1]) if len(raw)>=106 and pd.notna(raw.rolling(7).mean().iloc[-1]) else None
-    zone=("Contraction" if bbwp<15 else "Early Expansion" if bbwp<=35 else "Expansion" if bbwp<=75 else "Extended") if bbwp is not None else "N/A"
-    # PVO(12,26,9), percent.
-    ve12=df.volume.ewm(span=12,adjust=False).mean(); ve26=df.volume.ewm(span=26,adjust=False).mean()
-    pvo=float(((ve12-ve26)/ve26.replace(0,np.nan)*100).iloc[-1])
-    bullish=bool(st is True and buying and pday["poc"] is not None and price>pday["poc"] and vwap is not None and ema50 is not None and price>vwap and price>ema50 and price>pday["vah"] and ((pweek["val"]<=price<=pweek["vah"]) or (pmonth["val"]<=price<=pmonth["vah"])) and cross and atr_up)
-    bearish=bool(st is False and selling and pday["poc"] is not None and price<pday["poc"] and vwap is not None and ema50 is not None and price<vwap and price<ema50 and price<pday["val"] and ((pweek["val"]<=price<=pweek["vah"]) or (pmonth["val"]<=price<=pmonth["vah"])) and cross and atr_up)
-    if not bullish and not bearish:return None
-    breaks=["Previous Day VAH/VAL breakout into "+str(larger)+" VP range"]
-    if bullish:
-        if price>pweek["vah"]:breaks.append("Previous Week VAH")
-        if price>pmonth["vah"]:breaks.append("Previous Month VAH")
+    if df.empty:return None
+    if timeframe=="D":
+        bars=df.copy()
     else:
-        if price<pweek["val"]:breaks.append("Previous Week VAL")
-        if price<pmonth["val"]:breaks.append("Previous Month VAL")
-    return {"symbol":symbol,"signal":"BUY" if bullish else "SELL","trend":"UPTREND" if bullish else "DOWNTREND",
-      "price":round(price,2),"hourDelta":round(price-float(df.close.iloc[-13]),2) if len(df)>=13 else None,
-      "previousDay":pday,"previousWeek":pweek,"previousMonth":pmonth,"breaksThrough":", ".join(breaks),
-      "sessionVwap":round(vwap,2) if vwap is not None else None,"supertrend":"GREEN" if st else "RED","ema20":round(float(ema20),2),"ema50":round(float(ema50),2),"timeframe":"Daily" if timeframe=="D" else "5-minute",
-      "volumeDelta1hPct":round(vdelta,2) if vdelta is not None else None,"atr5":round(atr5,3),"atr20":round(atr20,3),
-      "bbwp":round(bbwp,2) if bbwp is not None else None,"bbwpStatus":zone,"pvoPct":round(pvo,2) if np.isfinite(pvo) else None}
+        bars=df.copy()
+    if len(bars)<55:return None
+    dates=sorted(bars.dt.dt.date.unique())
+    if len(dates)<3:return None
+    current_day=dates[-1]
+    prev=bars[bars.dt.dt.date<current_day]
+    prev_day=max(prev.dt.dt.date)
+    pd_df=prev[prev.dt.dt.date==prev_day]
+    week_start=current_day-pd.Timedelta(days=current_day.weekday())
+    week=bars[bars.dt.dt.date<week_start]
+    if week.empty:return None
+    week_end=max(week.dt.dt.date); week_start_prev=week_end-pd.Timedelta(days=week_end.weekday())
+    pw_df=week[week.dt.dt.date>=week_start_prev]
+    month_start=current_day.replace(day=1)
+    month=bars[bars.dt.dt.date<month_start]
+    if month.empty:return None
+    month_key=max((x.year,x.month) for x in month.dt.dt.date)
+    pm_df=month[month.dt.dt.date.map(lambda x:(x.year,x.month)==month_key)]
+    pday,pweek,pmonth=map(_profile,(pd_df,pw_df,pm_df))
+    if any(p["vah"] is None or p["val"] is None for p in (pday,pweek,pmonth)):return None
+    a5=_atr(bars,5); a20=_atr(bars,20)
+    if pd.isna(a5.iloc[-1]) or pd.isna(a20.iloc[-1]):return None
+    cross=bool(len(bars)>1 and a5.iloc[-2]<=a20.iloc[-2] and a5.iloc[-1]>a20.iloc[-1])
+    atr_ok=bool(cross or (len(bars)>3 and a5.iloc[-1]>a20.iloc[-1] and a5.iloc[-1]>a5.iloc[-2]))
+    ema20=bars.close.ewm(span=20,adjust=False,min_periods=20).mean().iloc[-1]
+    ema50=bars.close.ewm(span=50,adjust=False,min_periods=50).mean().iloc[-1]
+    st=_supertrend(bars)
+    if st is None or pd.isna(ema20) or pd.isna(ema50):return None
+    price=float(quote_ltp if market_open and quote_ltp and quote_ltp>0 else bars.close.iloc[-1])
+    narrow_width=pday["vah"]-pday["val"]
+    larger=next((name for name,p in (("Previous Week",pweek),("Previous Month",pmonth)) if p["val"]<=price<=p["vah"] and (p["vah"]-p["val"])>narrow_width),None)
+    buy=bool(st and ema20>ema50 and atr_ok and price>pday["vah"] and larger)
+    sell=bool((not st) and ema20<ema50 and atr_ok and price<pday["val"] and larger)
+    if not (buy or sell):return None
+    today=bars[bars.dt.dt.date==current_day]
+    vwap=float((today.close*today.volume).sum()/today.volume.sum()) if timeframe!="D" and today.volume.sum()>0 else None
+    hour_delta=round(price-float(bars.close.iloc[-13]),2) if timeframe!="D" and len(bars)>=13 else None
+    recent=float(bars.volume.tail(12).sum()); prior=float(bars.volume.iloc[-24:-12].sum())
+    vdelta=round((recent-prior)/prior*100,2) if prior>0 and timeframe!="D" else None
+    mid=bars.close.rolling(20).mean(); sd=bars.close.rolling(20).std(ddof=0)
+    width=4*2*sd/mid.replace(0,np.nan)
+    pct=width.rolling(100).apply(lambda x:100*np.count_nonzero(x<=x[-1])/len(x),raw=True).rolling(7).mean()
+    bbwp=float(pct.iloc[-1]) if pd.notna(pct.iloc[-1]) else None
+    e12=bars.volume.ewm(span=12,adjust=False).mean(); e26=bars.volume.ewm(span=26,adjust=False).mean()
+    pvo=float(((e12-e26)/e26.replace(0,np.nan)*100).iloc[-1])
+    return {"symbol":symbol,"signal":"BUY" if buy else "SELL","trend":"UPTREND" if buy else "DOWNTREND",
+      "price":round(price,2),"hourDelta":hour_delta,"previousDay":pday,"previousWeek":pweek,"previousMonth":pmonth,
+      "breaksThrough":f"{larger} VP range after Previous Day {'VAH' if buy else 'VAL'} breakout",
+      "sessionVwap":round(vwap,2) if vwap is not None else None,"supertrend":"GREEN" if st else "RED",
+      "ema20":round(float(ema20),2),"ema50":round(float(ema50),2),"timeframe":"Daily" if timeframe=="D" else "5-minute",
+      "volumeDelta1hPct":vdelta,"atr5":round(float(a5.iloc[-1]),3),"atr20":round(float(a20.iloc[-1]),3),
+      "bbwp":round(bbwp,2) if bbwp is not None else None,
+      "bbwpStatus":"Contraction" if bbwp is not None and bbwp<15 else "Expansion" if bbwp is not None else "N/A",
+      "pvoPct":round(pvo,2) if np.isfinite(pvo) else None}
