@@ -13,6 +13,7 @@ const NAV_ITEMS: { id: PageId; label: string }[] = [
   { id: 'iron-condor', label: 'Iron Condor' },
   { id: 'bull-put', label: 'Bull Put Spread' },
   { id: 'bear-call', label: 'Bear Call Spread' },
+  { id: 'macd-stochastics', label: 'MACD & Stochastics Scanner' },
 ];
 
 export function TopHeader({
