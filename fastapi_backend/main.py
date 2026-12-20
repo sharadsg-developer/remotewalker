@@ -11,6 +11,7 @@ import asyncio
 import csv
 import io
 import os
+import re
 import time
 import uuid
 from urllib.request import Request, urlopen
@@ -689,29 +690,26 @@ _MACD_STOCH_TASK: Optional[asyncio.Task] = None
 _MACD_STOCH_REQUEST_INTERVAL = max(
     3.1, float(os.getenv("FYERS_HISTORY_REQUEST_INTERVAL_SECONDS", "3.1"))
 )
-_NIFTY500_CSV_URL = "https://www.niftyindices.com/IndexConstituent/ind_nifty500list.csv"
-
-
-def _fetch_nifty500_symbols() -> List[str]:
-    """Fetch the current official Nifty 500 constituent list."""
-    request = Request(
-        _NIFTY500_CSV_URL,
-        headers={
-            "User-Agent": "Mozilla/5.0 RemoteWalker/1.0",
-            "Referer": "https://www.niftyindices.com/",
-        },
-    )
-    with urlopen(request, timeout=30) as response:
-        content = response.read().decode("utf-8-sig")
-    reader = csv.DictReader(io.StringIO(content))
-    symbols: List[str] = []
-    for row in reader:
-        symbol = (row.get("Symbol") or row.get("symbol") or "").strip().upper()
-        if symbol and symbol not in symbols:
-            symbols.append(symbol)
+def _fetch_nifty_fno_symbols() -> List[str]:
+    """Build the stock F&O universe from FYERS NSE_FO option contracts."""
+    master = _load_fyers_fo_symbol_master("NSE")
+    symbols = set()
+    excluded_indices = {"NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50"}
+    # FYERS option tickers contain the underlying followed by DDMMM expiry code.
+    expiry_pattern = re.compile(r"^([A-Z0-9&-]+?)(?=\\d{2}[A-Z]{3})")
+    for ticker in master:
+        raw = str(ticker).split(":", 1)[-1].upper()
+        match = expiry_pattern.search(raw)
+        if not match:
+            continue
+        underlying = match.group(1).strip("-")
+        if underlying and underlying not in excluded_indices:
+            symbols.add(underlying)
     if not symbols:
-        raise RuntimeError("Official Nifty 500 constituent CSV returned no symbols.")
-    return symbols[:500]
+        raise RuntimeError("FYERS NSE_FO Symbol Master did not yield any stock option underlyings.")
+    # The current stock-derivatives universe is expected to be approximately 220 names.
+    # Cap at 220 to match the requested scanner universe.
+    return sorted(symbols)[:220]
 
 
 async def _run_macd_stochastics_scan() -> None:
@@ -719,18 +717,19 @@ async def _run_macd_stochastics_scan() -> None:
     global _MACD_STOCH_SCAN
     state = _MACD_STOCH_SCAN
     try:
-        symbols = await asyncio.to_thread(_fetch_nifty500_symbols)
+        symbols = await asyncio.to_thread(_fetch_nifty_fno_symbols)
         state.update(
             {
                 "total": len(symbols),
                 "message": (
-                    f"Scanning {len(symbols)} Nifty 500 stocks. "
+                    f"Scanning {len(symbols)} FYERS NSE F&O stocks (maximum 220). "
                     f"FYERS historical requests are spaced by at least {_MACD_STOCH_REQUEST_INTERVAL:.1f}s."
                 ),
             }
         )
         fyers = get_fyers_client()
-        end_day = datetime.now().date()
+        # FYERS rejects current/future range_to values. Use the last completed calendar day.
+        end_day = datetime.now().date() - timedelta(days=1)
         start_day = end_day - timedelta(days=269)
         # FYERS history requests are split into <= 90-calendar-day windows.
         windows = []
@@ -813,7 +812,7 @@ async def _run_macd_stochastics_scan() -> None:
                 "failed": len(errors),
                 "errors": errors[-50:],
                 "completed_at": datetime.utcnow().isoformat(),
-                "message": f"Scan completed. {len(results)} stocks qualified for the Uptrend stocks table.",
+                "message": f"Scan completed. {len(results)} stocks qualified for the Uptrend stocks table using only positive weekly MACD and positive daily Stochastic.",
             }
         )
     except Exception as exc:
@@ -856,6 +855,8 @@ async def get_macd_stochastics_scanner():
     return {
         "scanner": "MACD & Stochastics",
         "tableName": "Uptrend stocks",
+        "universe": "FYERS NSE F&O stock options (maximum 220 underlyings)",
+        "criteria": ["Weekly MACD(12,26,9) MACD line > 0", "Daily Stochastic(14,3,3) %K > 0 and %D > 0"],
         "jobId": _MACD_STOCH_SCAN.get("job_id"),
         "status": _MACD_STOCH_SCAN["status"],
         "progressPct": _MACD_STOCH_SCAN["progress"],
@@ -865,12 +866,7 @@ async def get_macd_stochastics_scanner():
         "failed": _MACD_STOCH_SCAN["failed"],
         "results": _MACD_STOCH_SCAN["results"],
         "errors": _MACD_STOCH_SCAN["errors"],
-        "relaxedRules": [
-            "Weekly MACD absolute thresholds may be relaxed to positive MACD and Signal while preserving MACD > Signal.",
-            "Daily Stochastic %K may be below 50 instead of below 40.",
-            "Daily BBWP may qualify from 40 when rising and within 5 points of its 7-period signal.",
-            "Daily PVO may qualify below its signal when still positive and rising.",
-        ],
+        "relaxedRules": [],
         "message": _MACD_STOCH_SCAN["message"],
         "startedAt": _MACD_STOCH_SCAN["started_at"],
         "completedAt": _MACD_STOCH_SCAN["completed_at"],
