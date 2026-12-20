@@ -20,7 +20,7 @@ def _candles_to_df(candles: List[List[Any]]) -> pd.DataFrame:
     if not candles:
         return pd.DataFrame(columns=["ts", "open", "high", "low", "close", "volume"])
     df = pd.DataFrame(candles, columns=["ts", "open", "high", "low", "close", "volume"])
-    df["dt"] = pd.to_datetime(df["ts"], unit="s")
+    df["dt"] = pd.to_datetime(df["ts"], unit="s", utc=True).dt.tz_convert("Asia/Kolkata").dt.tz_localize(None)
     df = df.sort_values("dt").reset_index(drop=True)
     for col in ("open", "high", "low", "close", "volume"):
         df[col] = pd.to_numeric(df[col], errors="coerce")
@@ -600,8 +600,12 @@ def compute_macd_stochastics_scan_row(
 
     daily = df.set_index("dt")
     weekly_close = daily["close"].resample("W-FRI").last().dropna()
-    # 26-week EMA plus 9-week signal warm-up; 35 bars provide a stable value.
-    if len(weekly_close) < 35:
+    # Exclude the still-forming current week when the latest session is Mon-Thu.
+    latest_session = df["dt"].iloc[-1]
+    if latest_session.weekday() < 4 and len(weekly_close) > 0:
+        weekly_close = weekly_close.iloc[:-1]
+    # Require 52 completed weekly bars for a more reliable 26/9 EMA warm-up.
+    if len(weekly_close) < 52:
         return None
 
     weekly_ema12 = weekly_close.ewm(span=12, adjust=False, min_periods=12).mean()
@@ -638,4 +642,5 @@ def compute_macd_stochastics_scan_row(
         "weeklyMacdPositive": macd_positive,
         "dailyStochPositive": stochastic_positive,
         "lastDailyCandle": df["dt"].iloc[-1].strftime("%Y-%m-%d"),
+        "lastCompletedWeeklyCandle": weekly_close.index[-1].strftime("%Y-%m-%d"),
     }
