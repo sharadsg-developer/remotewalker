@@ -21,6 +21,7 @@ const MOBILE_NAV: { id: PageId; label: string }[] = [
   { id: 'bull-put', label: 'Bull Put' },
   { id: 'bear-call', label: 'Bear Call' },
   { id: 'macd-stochastics', label: 'MACD Scanner' },
+  { id: 'volume-profile', label: 'Volume Profile' },
 ];
 
 export function DateExpiryBar({
