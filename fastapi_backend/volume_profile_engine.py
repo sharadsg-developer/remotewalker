@@ -104,37 +104,23 @@ def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=N
     larger=next((name for name,p in (("Previous Week",pweek),("Previous Month",pmonth)) if p["val"]<=price<=p["vah"] and (p["vah"]-p["val"])>narrow_width),None)
     buy=bool(st and ema20>ema50 and atr_ok and price>pday["vah"] and larger)
 
-    # Keep the upside rules strict. Downside has a separate, explicitly labelled
-    # relaxed path: require a VAL breakdown or a very close approach, plus at
-    # least two of three bearish confirmations (Supertrend, EMA20/50, ATR).
-    bearish_checks = {
-        "Supertrend bearish": not st,
-        "EMA20 below EMA50": ema20 < ema50,
-        "ATR5 expansion": atr_ok,
-    }
-    bearish_passed = [name for name, passed in bearish_checks.items() if passed]
-    val_buffer = max(float(a5.iloc[-1]) * 0.25, 0.01)
+    # Upside qualification remains unchanged. Downside-only rules explicitly
+    # remove the ATR expansion and larger weekly/monthly profile-range gates.
+    # A downside candidate still needs bearish Supertrend, bearish EMA alignment,
+    # and a close below the Previous Day VAL.
     val_breakdown = price < pday["val"]
-    val_near_break = price <= pday["val"] + val_buffer
-    sell_strict = bool((not st) and ema20 < ema50 and atr_ok and val_breakdown and larger)
-    sell_relaxed = bool(not buy and val_near_break and len(bearish_passed) >= 2)
-    sell = sell_strict or sell_relaxed
+    bearish_supertrend = not st
+    bearish_ema = ema20 < ema50
+    sell = bool(not buy and val_breakdown and bearish_supertrend and bearish_ema)
     if not (buy or sell):return None
 
-    relaxed_conditions = []
-    if sell_relaxed and not sell_strict:
-        if not val_breakdown:
-            relaxed_conditions.append("Strict close below Previous Day VAL relaxed: price is within 0.25 ATR5 above VAL (near-breakdown only).")
-        if not larger:
-            relaxed_conditions.append("Previous Week/Month profile containment filter relaxed.")
-        for name, passed in bearish_checks.items():
-            if not passed:
-                relaxed_conditions.append(f"{name} confirmation relaxed; the other two bearish confirmations passed.")
+    relaxed_conditions = [
+        "ATR expansion filter removed for downside candidates; ATR expansion is not required.",
+        "Previous Week/Month larger profile-range containment filter removed for downside candidates.",
+    ] if sell else []
     reasoning = (
-        "STRICT: all original downside conditions passed."
-        if sell_strict else
         "RELAXED DOWNSIDE CANDIDATE. " + " ".join(relaxed_conditions) +
-        " Bearish confirmations passed: " + ", ".join(bearish_passed) + "."
+        " Retained bearish checks passed: price below Previous Day VAL, Supertrend bearish, and EMA20 below EMA50."
         if sell else
         "STRICT: all original upside conditions passed."
     )
@@ -151,13 +137,13 @@ def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=N
     pvo=float(((e12-e26)/e26.replace(0,np.nan)*100).iloc[-1])
     return {"symbol":symbol,"signal":"BUY" if buy else "SELL","trend":"UPTREND" if buy else "DOWNTREND",
       "price":round(price,2),"hourDelta":hour_delta,"previousDay":pday,"previousWeek":pweek,"previousMonth":pmonth,
-      "breaksThrough":(f"{larger} VP range after Previous Day VAH breakout" if buy else (f"Previous Day VAL breakdown; {larger} VP range" if sell_strict else ("Previous Day VAL near-break" if not val_breakdown else "Previous Day VAL breakdown") + ("; outside Previous Week/Month VP range" if not larger else "; inside Previous Week/Month VP range"))),
+      "breaksThrough":(f"{larger} VP range after Previous Day VAH breakout" if buy else "Previous Day VAL breakdown; weekly/monthly range filter not applied"),
       "sessionVwap":round(vwap,2) if vwap is not None else None,"supertrend":"GREEN" if st else "RED",
       "ema20":round(float(ema20),2),"ema50":round(float(ema50),2),"timeframe":"Daily" if timeframe=="D" else "30-minute" if timeframe=="30" else "5-minute",
       "volumeDelta1hPct":vdelta,"atr5":round(float(a5.iloc[-1]),3),"atr20":round(float(a20.iloc[-1]),3),
       "bbwp":round(bbwp,2) if bbwp is not None else None,
       "bbwpStatus":"Contraction" if bbwp is not None and bbwp<15 else "Expansion" if bbwp is not None else "N/A",
       "pvoPct":round(pvo,2) if np.isfinite(pvo) else None,
-      "qualification":"relaxed" if sell and not sell_strict else "strict",
+      "qualification":"relaxed" if sell else "strict",
       "relaxedConditions":relaxed_conditions if sell else [],
       "reasoning":reasoning}
