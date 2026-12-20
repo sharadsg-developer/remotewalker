@@ -828,7 +828,7 @@ async def _run_macd_stochastics_scan() -> None:
 @app.get("/scanner/macd-stochastics")
 async def get_macd_stochastics_scanner():
     """
-    Start the Nifty 500 scan on first request; subsequent requests return
+    Start the NSE F&O stock scan on first request; subsequent requests return
     live progress and, once complete, the Uptrend stocks result table.
     """
     global _MACD_STOCH_TASK
