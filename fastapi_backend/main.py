@@ -1131,9 +1131,11 @@ async def _run_volume_profile_scan() -> None:
         symbols=symbols[:500]
         state.update({"total":len(symbols),"message":f"Scanning {len(symbols)} official Nifty 500 constituents using FYERS {scan_timeframe} candles."})
         fyers=get_fyers_client()
-        end_day=datetime.now(ZoneInfo("Asia/Kolkata")).date()
-        # Keep the range within FYERS' historical intraday request window.
-        start_day=end_day-timedelta(days=100)
+        today_ist=datetime.now(ZoneInfo("Asia/Kolkata")).date()
+        market_open=_is_market_open_ist()
+        end_day=today_ist if market_open else today_ist-timedelta(days=1)
+        # Intraday history uses a 100-day window; daily history uses one year.
+        start_day=end_day-timedelta(days=100 if market_open else 365)
         up=[]; down=[]; errors=[]; requests_made=0
         market_open=_is_market_open_ist()
         scan_timeframe="5" if market_open else "D"
