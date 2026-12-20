@@ -65,9 +65,9 @@ def _supertrend(d: pd.DataFrame,n=14,m=3.0)->bool|None:
         elif not trend and d.close.iloc[i]>final_u.iloc[i]: trend=True
     return trend
 
-def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=None,market_open:bool=False)->dict|None:
+def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=None,market_open:bool=False,timeframe:str="5")->dict|None:
     df=_frame(candles)
-    if len(df)<120:return None
+    if len(df)<60:return None
     now=df.dt.iloc[-1].date()
     today=df[df.dt.dt.date==now]
     prev=df[df.dt.dt.date<now]
@@ -97,7 +97,7 @@ def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=N
     cross=bool(len(a5)>1 and a5.iloc[-2]<=a20.iloc[-2] and atr5>atr20)
     atr_up=bool(len(a5)>3 and a5.iloc[-1]>a5.iloc[-2]>a5.iloc[-3])
     # Volume delta = latest 12 bars vs preceding 12 bars, percentage.
-    vnow=float(df.volume.tail(12).sum()); vold=float(df.volume.iloc[-24:-12].sum())
+    vnow=float(bars.volume.tail(12).sum()); vold=float(bars.volume.iloc[-24:-12].sum())
     vdelta=((vnow-vold)/vold*100) if vold>0 else None
     last=df.iloc[-1]; price=float(quote_ltp if market_open and quote_ltp and quote_ltp>0 else last.close)
     vwap=float((today.close*today.volume).sum()/today.volume.sum()) if today.volume.sum()>0 else None
@@ -119,7 +119,7 @@ def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=N
     bullish=bool(st is True and buying and pday["poc"] is not None and price>pday["poc"] and vwap is not None and ema50 is not None and price>vwap and price>ema50 and price>pday["vah"] and ((pweek["val"]<=price<=pweek["vah"]) or (pmonth["val"]<=price<=pmonth["vah"])) and cross and atr_up)
     bearish=bool(st is False and selling and pday["poc"] is not None and price<pday["poc"] and vwap is not None and ema50 is not None and price<vwap and price<ema50 and price<pday["val"] and ((pweek["val"]<=price<=pweek["vah"]) or (pmonth["val"]<=price<=pmonth["vah"])) and cross and atr_up)
     if not bullish and not bearish:return None
-    breaks=(["Previous Day VAH"] if bullish else ["Previous Day VAL"])
+    breaks=["Previous Day VAH/VAL breakout into "+str(larger)+" VP range"]
     if bullish:
         if price>pweek["vah"]:breaks.append("Previous Week VAH")
         if price>pmonth["vah"]:breaks.append("Previous Month VAH")
@@ -129,6 +129,6 @@ def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=N
     return {"symbol":symbol,"signal":"BUY" if bullish else "SELL","trend":"UPTREND" if bullish else "DOWNTREND",
       "price":round(price,2),"hourDelta":round(price-float(df.close.iloc[-13]),2) if len(df)>=13 else None,
       "previousDay":pday,"previousWeek":pweek,"previousMonth":pmonth,"breaksThrough":", ".join(breaks),
-      "sessionVwap":round(vwap,2) if vwap is not None else None,"supertrend":"GREEN" if st else "RED",
+      "sessionVwap":round(vwap,2) if vwap is not None else None,"supertrend":"GREEN" if st else "RED","ema20":round(float(ema20),2),"ema50":round(float(ema50),2),"timeframe":"Daily" if timeframe=="D" else "5-minute",
       "volumeDelta1hPct":round(vdelta,2) if vdelta is not None else None,"atr5":round(atr5,3),"atr20":round(atr20,3),
       "bbwp":round(bbwp,2) if bbwp is not None else None,"bbwpStatus":zone,"pvoPct":round(pvo,2) if np.isfinite(pvo) else None}
