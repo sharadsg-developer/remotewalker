@@ -588,25 +588,25 @@ def compute_macd_stochastics_scan_row(
     candles: List[List[Any]],
 ) -> Optional[Dict[str, Any]]:
     """
-    Weekly-trend / daily-pullback filter:
-      - Weekly MACD(12,26,9) MACD line must be above zero on the last
-        completed weekly candle (weekly uptrend filter).
-      - Daily slow Stochastic(14,3,3) %K AND %D must both be <= 20
-        on the latest completed daily candle (oversold correction filter).
-    MACD/signal crossover is informational only, not a selection condition.
-    Returns None for insufficient/invalid data or a failed selection rule.
+    Weekly uptrend + daily pullback + volatility/volume confirmation:
+      - Weekly MACD(12,26,9) line > 0 on last completed week.
+      - Daily slow Stochastic(14,3,3): %K and %D <= 20.
+      - Daily BBWP: Bollinger bandwidth (20,2.0) percentile rank over 100
+        observations, smoothed by SMA(7); accept 15-35 (Early Expansion)
+        or >35-75 (Solid Expansion).
+      - Daily PVO(12,26,9) > +3%.
+    BBWP is calculated as the percentile rank of current Bollinger Bandwidth
+    within its trailing 100 valid observations, then SMA(7)-smoothed.
     """
     df = _candles_to_df(candles)
-    if len(df) < 25:
+    if len(df) < 140:
         return None
 
     daily = df.set_index("dt")
     weekly_close = daily["close"].resample("W-FRI").last().dropna()
-    # Exclude the still-forming current week when the latest session is Mon-Thu.
     latest_session = df["dt"].iloc[-1]
     if latest_session.weekday() < 4 and len(weekly_close) > 0:
         weekly_close = weekly_close.iloc[:-1]
-    # Require 52 completed weekly bars for a more reliable 26/9 EMA warm-up.
     if len(weekly_close) < 52:
         return None
 
@@ -626,24 +626,54 @@ def compute_macd_stochastics_scan_row(
     stoch_k_now = float(stoch_k.iloc[-1])
     stoch_d_now = float(stoch_d.iloc[-1])
 
-    values = [macd_line, macd_sig, stoch_k_now, stoch_d_now]
+    # BBWP: Bollinger Bandwidth percentile rank, then SMA(7) smoothing.
+    bb_mid = df["close"].rolling(20, min_periods=20).mean()
+    bb_std = df["close"].rolling(20, min_periods=20).std(ddof=0)
+    bb_width = ((4.0 * bb_std) / bb_mid.replace(0, np.nan)) * 100.0
+    bbwp_raw = bb_width.rolling(100, min_periods=100).apply(
+        lambda values: 100.0 * np.count_nonzero(values <= values[-1]) / len(values),
+        raw=True,
+    )
+    bbwp_sma = bbwp_raw.rolling(7, min_periods=7).mean()
+    bbwp_now = float(bbwp_sma.iloc[-1])
+
+    # PVO: percentage difference between fast and slow volume EMAs.
+    volume = pd.to_numeric(df["volume"], errors="coerce")
+    volume_ema12 = volume.ewm(span=12, adjust=False, min_periods=12).mean()
+    volume_ema26 = volume.ewm(span=26, adjust=False, min_periods=26).mean()
+    pvo = ((volume_ema12 - volume_ema26) / volume_ema26.replace(0, np.nan)) * 100.0
+    pvo_signal = pvo.ewm(span=9, adjust=False, min_periods=9).mean()
+    pvo_now = float(pvo.iloc[-1])
+    pvo_signal_now = float(pvo_signal.iloc[-1])
+
+    values = [macd_line, macd_sig, stoch_k_now, stoch_d_now, bbwp_now, pvo_now, pvo_signal_now]
     if not all(np.isfinite(value) for value in values):
         return None
 
     weekly_uptrend = macd_line > 0.0
     daily_oversold = stoch_k_now <= 20.0 and stoch_d_now <= 20.0
-    if not (weekly_uptrend and daily_oversold):
+    bbwp_early = 15.0 <= bbwp_now <= 35.0
+    bbwp_solid = 35.0 < bbwp_now <= 75.0
+    bbwp_qualifies = bbwp_early or bbwp_solid
+    pvo_qualifies = pvo_now > 3.0
+    if not (weekly_uptrend and daily_oversold and bbwp_qualifies and pvo_qualifies):
         return None
 
+    bbwp_zone = "Early Expansion" if bbwp_early else "Solid Expansion"
     return {
         "symbol": symbol,
         "weeklyMacd": round(macd_line, 4),
         "weeklyMacdSignal": round(macd_sig, 4),
         "dailyStochK": round(stoch_k_now, 2),
         "dailyStochD": round(stoch_d_now, 2),
+        "bbwp": round(bbwp_now, 2),
+        "bbwpZone": bbwp_zone,
+        "pvo": round(pvo_now, 2),
+        "pvoSignal": round(pvo_signal_now, 2),
         "weeklyMacdPositive": weekly_uptrend,
         "dailyStochOversold": daily_oversold,
-        "dailyStochOversoldThreshold": 20.0,
+        "bbwpExpansion": bbwp_qualifies,
+        "pvoAboveThreshold": pvo_qualifies,
         "lastDailyCandle": df["dt"].iloc[-1].strftime("%Y-%m-%d"),
         "lastCompletedWeeklyCandle": weekly_close.index[-1].strftime("%Y-%m-%d"),
     }
