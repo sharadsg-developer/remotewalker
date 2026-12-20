@@ -1138,8 +1138,8 @@ async def _run_volume_profile_scan() -> None:
         start_day=end_day-timedelta(days=100 if market_open else 365)
         up=[]; down=[]; errors=[]; requests_made=0
         market_open=_is_market_open_ist()
-        scan_timeframe="5" if market_open else "D"
-        # Intraday 5-minute candles while NSE is open; daily candles after close,
+        scan_timeframe="30" if market_open else "D"
+        # Intraday 30-minute candles while NSE is open; daily candles after close,
         # on weekends and exchange holidays. Use the appropriate FYERS history interval.
         if market_open:
             start_day=end_day-timedelta(days=100)
