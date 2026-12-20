@@ -687,10 +687,10 @@ _MACD_STOCH_SCAN: Dict[str, Any] = {
     "message": "Scanner has not been started.",
 }
 _MACD_STOCH_TASK: Optional[asyncio.Task] = None
-# FYERS Standard-plan history allowance is 50 requests/minute.
-# 1.25s spacing stays below that ceiling while reducing the old 3.1s delay.
+# FYERS Prime Data API limits: 10 requests/second and 500 requests/minute.
+# 0.125s spacing targets 8 requests/second (480/minute), leaving headroom.
 _MACD_STOCH_REQUEST_INTERVAL = max(
-    1.25, float(os.getenv("FYERS_HISTORY_REQUEST_INTERVAL_SECONDS", "1.25"))
+    0.125, float(os.getenv("FYERS_HISTORY_REQUEST_INTERVAL_SECONDS", "0.125"))
 )
 _MACD_STOCH_BATCH_SIZE = 10
 def _fetch_nifty_fno_symbols() -> List[str]:
@@ -726,7 +726,7 @@ async def _run_macd_stochastics_scan() -> None:
                 "total": len(symbols),
                 "message": (
                     f"Scanning {len(symbols)} FYERS NSE F&O stocks (maximum 220). "
-                    f"Processing in batches of {_MACD_STOCH_BATCH_SIZE}; FYERS history requests are spaced by at least {_MACD_STOCH_REQUEST_INTERVAL:.2f}s."
+                    f"Processing in batches of {_MACD_STOCH_BATCH_SIZE}; Prime history requests are spaced by at least {_MACD_STOCH_REQUEST_INTERVAL:.3f}s (up to 8/sec)."
                 ),
             }
         )
@@ -734,11 +734,11 @@ async def _run_macd_stochastics_scan() -> None:
         # FYERS rejects current/future range_to values. Use the last completed calendar day.
         end_day = datetime.now().date() - timedelta(days=1)
         start_day = end_day - timedelta(days=430)
-        # FYERS history requests are split into <= 90-calendar-day windows.
+        # FYERS daily history supports up to 366 calendar days per request.
         windows = []
         cursor = start_day
         while cursor <= end_day:
-            window_end = min(cursor + timedelta(days=89), end_day)
+            window_end = min(cursor + timedelta(days=365), end_day)
             windows.append((cursor.isoformat(), window_end.isoformat()))
             cursor = window_end + timedelta(days=1)
 
@@ -802,7 +802,7 @@ async def _run_macd_stochastics_scan() -> None:
                         "errors": errors[-50:],
                         "message": (
                             f"Batch {batch_number}/{total_batches}: processed {index}/{len(symbols)} stocks "
-                            f"({_MACD_STOCH_BATCH_SIZE} stocks per batch; request spacing {_MACD_STOCH_REQUEST_INTERVAL:.2f}s)."
+                            f"({_MACD_STOCH_BATCH_SIZE} stocks per processing batch; request spacing {_MACD_STOCH_REQUEST_INTERVAL:.3f}s)."
                         ),
                     }
                 )
@@ -810,7 +810,7 @@ async def _run_macd_stochastics_scan() -> None:
         # Fetch live quote snapshots in bulk so the UI never substitutes
         # fabricated zero prices or zero-percent changes for missing fields.
         quote_map: Dict[str, Dict[str, float]] = {}
-        quote_batch_size = 50
+        quote_batch_size = 1000
         for quote_start in range(0, len(symbols), quote_batch_size):
             quote_symbols = symbols[quote_start:quote_start + quote_batch_size]
             if requests_made:
