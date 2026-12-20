@@ -586,12 +586,11 @@ def compute_iron_condor_snapshot(
 def compute_macd_stochastics_scan_row(
     symbol: str,
     candles: List[List[Any]],
+    direction: str = "uptrend",
 ) -> Optional[Dict[str, Any]]:
     """
-    Weekly uptrend + daily pullback scan with strict and relaxed tiers.
-    Strict: Stoch K/D <=20, BBWP 15-75, PVO >3%.
-    Relaxed: Stoch K <=30 and D <=35, BBWP 10-85, PVO >0%.
-    Weekly MACD >0 remains mandatory for both tiers.
+    Weekly trend + daily counter-trend scan. Downtrend: weekly MACD <0,
+    daily Stoch K/D >=80, BBWP 15-75 and PVO >+3%.
     """
     df = _candles_to_df(candles)
     if len(df) < 140:
@@ -644,26 +643,33 @@ def compute_macd_stochastics_scan_row(
     if not all(np.isfinite(value) for value in values):
         return None
 
-    weekly_uptrend = macd_line > 0.0
-    strict_stoch = stoch_k_now <= 20.0 and stoch_d_now <= 20.0
+    direction = direction.lower()
     strict_bbwp = 15.0 <= bbwp_now <= 75.0
     strict_pvo = pvo_now > 3.0
-    relaxed_stoch = stoch_k_now <= 30.0 and stoch_d_now <= 35.0
-    relaxed_bbwp = 10.0 <= bbwp_now <= 85.0
-    relaxed_pvo = pvo_now > 0.0
-
-    if not weekly_uptrend:
-        return None
-    if not (relaxed_stoch and relaxed_bbwp and relaxed_pvo):
-        return None
-
-    strict_conditions = {
-        "Daily Stoch %K <= 20 and %D <= 20": strict_stoch,
-        "Daily BBWP 15-75": strict_bbwp,
-        "Daily PVO > +3%": strict_pvo,
-    }
-    relaxed_conditions = [name for name, passed in strict_conditions.items() if not passed]
-    match_type = "strict" if not relaxed_conditions else "relaxed"
+    if direction == "downtrend":
+        weekly_trend_ok = macd_line < 0.0
+        strict_stoch = stoch_k_now >= 80.0 and stoch_d_now >= 80.0
+        if not (weekly_trend_ok and strict_stoch and strict_bbwp and strict_pvo):
+            return None
+        relaxed_conditions = []
+        match_type = "strict"
+        trend_direction = "downtrend"
+    else:
+        weekly_trend_ok = macd_line > 0.0
+        strict_stoch = stoch_k_now <= 20.0 and stoch_d_now <= 20.0
+        relaxed_stoch = stoch_k_now <= 30.0 and stoch_d_now <= 35.0
+        relaxed_bbwp = 10.0 <= bbwp_now <= 85.0
+        relaxed_pvo = pvo_now > 0.0
+        if not (weekly_trend_ok and relaxed_stoch and relaxed_bbwp and relaxed_pvo):
+            return None
+        strict_conditions = {
+            "Daily Stoch %K <= 20 and %D <= 20": strict_stoch,
+            "Daily BBWP 15-75": strict_bbwp,
+            "Daily PVO > +3%": strict_pvo,
+        }
+        relaxed_conditions = [name for name, passed in strict_conditions.items() if not passed]
+        match_type = "strict" if not relaxed_conditions else "relaxed"
+        trend_direction = "uptrend"
     bbwp_zone = (
         "Contraction" if bbwp_now < 15.0
         else "Early Expansion" if bbwp_now <= 35.0
@@ -672,6 +678,7 @@ def compute_macd_stochastics_scan_row(
     )
     return {
         "symbol": symbol,
+        "trendDirection": trend_direction,
         "weeklyMacd": round(macd_line, 4),
         "weeklyMacdSignal": round(macd_sig, 4),
         "dailyStochK": round(stoch_k_now, 2),
@@ -681,7 +688,8 @@ def compute_macd_stochastics_scan_row(
         "pvo": round(pvo_now, 2),
         "pvoSignal": round(pvo_signal_now, 2),
         "weeklyMacdPositive": True,
-        "dailyStochOversold": strict_stoch,
+        "dailyStochOversold": strict_stoch if trend_direction == "uptrend" else False,
+        "dailyStochBounce": strict_stoch if trend_direction == "downtrend" else False,
         "bbwpExpansion": strict_bbwp,
         "pvoAboveThreshold": strict_pvo,
         "matchType": match_type,
