@@ -8,6 +8,7 @@ import { GeneralPage } from './pages/GeneralPage';
 import { IronCondorPage } from './pages/IronCondorPage';
 import { UpcomingStrategyPage } from './pages/UpcomingStrategyPage';
 import { MacdStochasticsPage } from './pages/MacdStochasticsPage';
+import { VolumeProfilePage } from './pages/VolumeProfilePage';
 import type {
   BotConfig,
   DateConfig,
