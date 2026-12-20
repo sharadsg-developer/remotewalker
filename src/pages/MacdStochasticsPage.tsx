@@ -35,7 +35,7 @@ export function MacdStochasticsPage({ fastApiUrl }: Props) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const busy = useRef(false);
-  const baseUrl = fastApiUrl.trim().replace(/\\/+$/, '');
+  const baseUrl = fastApiUrl.trim().replace(/\/+$/, '');
 
   const refresh = useCallback(async () => {
     if (busy.current) return;
@@ -151,7 +151,7 @@ export function MacdStochasticsPage({ fastApiUrl }: Props) {
               ))}
               {!results.length && (
                 <tr><td colSpan={7} className="px-4 py-10 text-center text-slate-500">
-                  {running ? 'Scanning stocks. Results will appear as symbols are processed…' : 'No matching stocks yet. Run the scanner to fetch the latest results.'}
+                  {running ? 'Scanning stocks. Results will appear as symbols are processed…' : data?.status === 'completed' ? 'Scan completed. No stocks met both positive-indicator conditions.' : 'Run the scanner to fetch the latest results.'}
                 </td></tr>
               )}
             </tbody>
