@@ -638,8 +638,10 @@ def compute_macd_stochastics_scan_row(
     pvo_signal = pvo.ewm(span=9, adjust=False, min_periods=9).mean()
     pvo_now = float(pvo.iloc[-1])
     pvo_signal_now = float(pvo_signal.iloc[-1])
+    ema20_daily = float(df["close"].ewm(span=20, adjust=False, min_periods=20).mean().iloc[-1])
+    ema50_daily = float(df["close"].ewm(span=50, adjust=False, min_periods=50).mean().iloc[-1])
 
-    values = [macd_line, macd_sig, stoch_k_now, stoch_d_now, bbwp_now, pvo_now, pvo_signal_now]
+    values = [macd_line, macd_sig, stoch_k_now, stoch_d_now, bbwp_now, pvo_now, pvo_signal_now, ema20_daily, ema50_daily]
     if not all(np.isfinite(value) for value in values):
         return None
 
@@ -679,6 +681,10 @@ def compute_macd_stochastics_scan_row(
     return {
         "symbol": symbol,
         "trendDirection": trend_direction,
+        "ema20": round(ema20_daily, 2),
+        "ema50": round(ema50_daily, 2),
+        "sessionVwap": None,
+        "sessionVwapDate": None,
         "weeklyMacd": round(macd_line, 4),
         "weeklyMacdSignal": round(macd_sig, 4),
         "dailyStochK": round(stoch_k_now, 2),
