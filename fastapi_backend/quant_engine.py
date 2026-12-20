@@ -588,15 +588,10 @@ def compute_macd_stochastics_scan_row(
     candles: List[List[Any]],
 ) -> Optional[Dict[str, Any]]:
     """
-    Weekly uptrend + daily pullback + volatility/volume confirmation:
-      - Weekly MACD(12,26,9) line > 0 on last completed week.
-      - Daily slow Stochastic(14,3,3): %K and %D <= 20.
-      - Daily BBWP: Bollinger bandwidth (20,2.0) percentile rank over 100
-        observations, smoothed by SMA(7); accept 15-35 (Early Expansion)
-        or >35-75 (Solid Expansion).
-      - Daily PVO(12,26,9) > +3%.
-    BBWP is calculated as the percentile rank of current Bollinger Bandwidth
-    within its trailing 100 valid observations, then SMA(7)-smoothed.
+    Weekly uptrend + daily pullback scan with strict and relaxed tiers.
+    Strict: Stoch K/D <=20, BBWP 15-75, PVO >3%.
+    Relaxed: Stoch K <=30 and D <=35, BBWP 10-85, PVO >0%.
+    Weekly MACD >0 remains mandatory for both tiers.
     """
     df = _candles_to_df(candles)
     if len(df) < 140:
@@ -626,7 +621,7 @@ def compute_macd_stochastics_scan_row(
     stoch_k_now = float(stoch_k.iloc[-1])
     stoch_d_now = float(stoch_d.iloc[-1])
 
-    # BBWP: Bollinger Bandwidth percentile rank, then SMA(7) smoothing.
+    # BBWP: 20-period Bollinger bandwidth percentile over 100 observations, SMA(7).
     bb_mid = df["close"].rolling(20, min_periods=20).mean()
     bb_std = df["close"].rolling(20, min_periods=20).std(ddof=0)
     bb_width = ((4.0 * bb_std) / bb_mid.replace(0, np.nan)) * 100.0
@@ -637,7 +632,6 @@ def compute_macd_stochastics_scan_row(
     bbwp_sma = bbwp_raw.rolling(7, min_periods=7).mean()
     bbwp_now = float(bbwp_sma.iloc[-1])
 
-    # PVO: percentage difference between fast and slow volume EMAs.
     volume = pd.to_numeric(df["volume"], errors="coerce")
     volume_ema12 = volume.ewm(span=12, adjust=False, min_periods=12).mean()
     volume_ema26 = volume.ewm(span=26, adjust=False, min_periods=26).mean()
@@ -651,15 +645,31 @@ def compute_macd_stochastics_scan_row(
         return None
 
     weekly_uptrend = macd_line > 0.0
-    daily_oversold = stoch_k_now <= 20.0 and stoch_d_now <= 20.0
-    bbwp_early = 15.0 <= bbwp_now <= 35.0
-    bbwp_solid = 35.0 < bbwp_now <= 75.0
-    bbwp_qualifies = bbwp_early or bbwp_solid
-    pvo_qualifies = pvo_now > 3.0
-    if not (weekly_uptrend and daily_oversold and bbwp_qualifies and pvo_qualifies):
+    strict_stoch = stoch_k_now <= 20.0 and stoch_d_now <= 20.0
+    strict_bbwp = 15.0 <= bbwp_now <= 75.0
+    strict_pvo = pvo_now > 3.0
+    relaxed_stoch = stoch_k_now <= 30.0 and stoch_d_now <= 35.0
+    relaxed_bbwp = 10.0 <= bbwp_now <= 85.0
+    relaxed_pvo = pvo_now > 0.0
+
+    if not weekly_uptrend:
+        return None
+    if not (relaxed_stoch and relaxed_bbwp and relaxed_pvo):
         return None
 
-    bbwp_zone = "Early Expansion" if bbwp_early else "Solid Expansion"
+    strict_conditions = {
+        "Daily Stoch %K <= 20 and %D <= 20": strict_stoch,
+        "Daily BBWP 15-75": strict_bbwp,
+        "Daily PVO > +3%": strict_pvo,
+    }
+    relaxed_conditions = [name for name, passed in strict_conditions.items() if not passed]
+    match_type = "strict" if not relaxed_conditions else "relaxed"
+    bbwp_zone = (
+        "Contraction" if bbwp_now < 15.0
+        else "Early Expansion" if bbwp_now <= 35.0
+        else "Solid Expansion" if bbwp_now <= 75.0
+        else "Extended"
+    )
     return {
         "symbol": symbol,
         "weeklyMacd": round(macd_line, 4),
@@ -670,10 +680,15 @@ def compute_macd_stochastics_scan_row(
         "bbwpZone": bbwp_zone,
         "pvo": round(pvo_now, 2),
         "pvoSignal": round(pvo_signal_now, 2),
-        "weeklyMacdPositive": weekly_uptrend,
-        "dailyStochOversold": daily_oversold,
-        "bbwpExpansion": bbwp_qualifies,
-        "pvoAboveThreshold": pvo_qualifies,
+        "weeklyMacdPositive": True,
+        "dailyStochOversold": strict_stoch,
+        "bbwpExpansion": strict_bbwp,
+        "pvoAboveThreshold": strict_pvo,
+        "matchType": match_type,
+        "relaxedConditions": relaxed_conditions,
+        "passedCount": 4 - len(relaxed_conditions),
+        "totalConditions": 4,
+        "score": 4 - len(relaxed_conditions),
         "lastDailyCandle": df["dt"].iloc[-1].strftime("%Y-%m-%d"),
         "lastCompletedWeeklyCandle": weekly_close.index[-1].strftime("%Y-%m-%d"),
     }
