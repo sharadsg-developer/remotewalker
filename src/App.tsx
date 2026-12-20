@@ -294,6 +294,10 @@ export default function App() {
               <MacdStochasticsPage fastApiUrl={authState.fastApiUrl} />
             )}
 
+            {activePage === 'volume-profile' && (
+              <VolumeProfilePage fastApiUrl={authState.fastApiUrl} />
+            )}
+
             {activePage === 'bear-call' && (
               <UpcomingStrategyPage
                 title="Credit Call Bear Spread"
