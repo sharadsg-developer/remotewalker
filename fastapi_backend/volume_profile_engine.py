@@ -68,7 +68,7 @@ def _supertrend(d: pd.DataFrame,n=14,m=3.0)->bool|None:
 
 def calculate_volume_profile_diagnostics(symbol: str,candles:list,quote_ltp:float|None=None,market_open:bool=False,timeframe:str="5")->dict:
     """Return per-symbol bearish-condition diagnostics, including non-matching stocks."""
-    result={"symbol":symbol,"priceBelowVAL":"FAIL","bearishSupertrend":"FAIL","ema20BelowEma50":"FAIL","atrDataAvailable":"NO","atr5AboveAtr20":"FAIL","volumeProfilesAvailable":"NO","downsideRangeExpansion":"FAIL","rangeExpansionProfiles":[]}
+    result={"symbol":symbol,"priceBelowPreviousDayVAL":"FAIL","bearishSupertrend":"FAIL","ema20BelowEma50":"FAIL","atrDataAvailable":"NO","atr5AboveAtr20":"FAIL","volumeProfilesAvailable":"NO","downsideRangeExpansion":"FAIL","rangeExpansionProfiles":[]}
     df=_frame(candles)
     if df.empty:return result
     bars=df.copy()
@@ -95,7 +95,7 @@ def calculate_volume_profile_diagnostics(symbol: str,candles:list,quote_ltp:floa
     result["volumeProfilesAvailable"]="YES" if all_profiles_ok else "NO"
     if day_ok:
         price=float(quote_ltp if market_open and quote_ltp and quote_ltp>0 else bars.close.iloc[-1])
-        result["priceBelowVAL"]="PASS" if price<pday["val"] else "FAIL"
+        result["priceBelowPreviousDayVAL"]="PASS" if price<pday["val"] else "FAIL"
     a5=_atr(bars,5); a20=_atr(bars,20)
     atr_ok_data=not pd.isna(a5.iloc[-1]) and not pd.isna(a20.iloc[-1])
     result["atrDataAvailable"]="YES" if atr_ok_data else "NO"
