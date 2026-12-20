@@ -120,7 +120,7 @@ def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=N
       "price":round(price,2),"hourDelta":hour_delta,"previousDay":pday,"previousWeek":pweek,"previousMonth":pmonth,
       "breaksThrough":f"{larger} VP range after Previous Day {'VAH' if buy else 'VAL'} breakout",
       "sessionVwap":round(vwap,2) if vwap is not None else None,"supertrend":"GREEN" if st else "RED",
-      "ema20":round(float(ema20),2),"ema50":round(float(ema50),2),"timeframe":"Daily" if timeframe=="D" else "5-minute",
+      "ema20":round(float(ema20),2),"ema50":round(float(ema50),2),"timeframe":"Daily" if timeframe=="D" else "30-minute" if timeframe=="30" else "5-minute",
       "volumeDelta1hPct":vdelta,"atr5":round(float(a5.iloc[-1]),3),"atr20":round(float(a20.iloc[-1]),3),
       "bbwp":round(bbwp,2) if bbwp is not None else None,
       "bbwpStatus":"Contraction" if bbwp is not None and bbwp<15 else "Expansion" if bbwp is not None else "N/A",
