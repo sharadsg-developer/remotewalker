@@ -887,7 +887,7 @@ async def _run_macd_stochastics_scan() -> None:
                 "failed": len(errors),
                 "errors": errors[-50:],
                 "completed_at": datetime.utcnow().isoformat(),
-                "message": f"Scan completed. {len(results)} stocks qualified for the Uptrend stocks table using only positive weekly MACD and positive daily Stochastic.",
+                "message": f"Scan completed. {len(results)} potential pullback candidates have positive weekly MACD and both daily Stochastic lines at or below 20.",
             }
         )
     except Exception as exc:
@@ -929,9 +929,9 @@ async def get_macd_stochastics_scanner():
         _MACD_STOCH_TASK = asyncio.create_task(_run_macd_stochastics_scan())
     return {
         "scanner": "MACD & Stochastics",
-        "tableName": "Uptrend stocks",
+        "tableName": "Weekly Uptrend / Daily Pullback Candidates",
         "universe": "All distinct stock underlyings in the FYERS NSE F&O symbol master",
-        "criteria": ["Weekly MACD(12,26,9) MACD line > 0 (last completed week)", "Daily Stochastic(14,3,3) %K > 0 and %D > 0"],
+        "criteria": ["Weekly MACD(12,26,9) MACD line > 0 on the last completed week", "Daily Stochastic(14,3,3) %K <= 20 and %D <= 20 on the latest completed daily candle"],
         "jobId": _MACD_STOCH_SCAN.get("job_id"),
         "status": _MACD_STOCH_SCAN["status"],
         "progressPct": _MACD_STOCH_SCAN["progress"],
@@ -960,7 +960,7 @@ async def restart_macd_stochastics_scanner():
             "scanner": "MACD & Stochastics",
             "tableName": "Uptrend stocks",
             "universe": "All distinct stock underlyings in the current FYERS NSE_FO Symbol Master",
-            "criteria": ["Weekly MACD(12,26,9) MACD line > 0", "Daily Stochastic(14,3,3) %K > 0 and %D > 0"],
+            "criteria": ["Weekly MACD(12,26,9) MACD line > 0 on the last completed week", "Daily Stochastic(14,3,3) %K <= 20 and %D <= 20 on the latest completed daily candle"],
             "jobId": _MACD_STOCH_SCAN.get("job_id"),
             "status": _MACD_STOCH_SCAN["status"],
             "progressPct": _MACD_STOCH_SCAN["progress"],
