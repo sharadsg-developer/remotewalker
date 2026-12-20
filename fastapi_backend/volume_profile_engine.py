@@ -171,17 +171,45 @@ def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=N
         profile["val"] is not None and latest_low < float(profile["val"])
         for profile in (pday, pweek, pmonth)
     )
-    # Current-session volume must exceed the average daily volume of the
-    # previous 20 completed trading sessions. During live hours this compares
-    # the current cumulative volume with the full-session historical average.
+    # Daily scans retain the full-session volume comparison. Intraday 30-minute
+    # scans compare cumulative volume through the latest available 30-minute
+    # candle timestamp with the same time-of-day cutoff in the prior 20 sessions.
     daily_volume = bars.groupby(bars.dt.dt.date).volume.sum()
     historical_daily_volumes = daily_volume[daily_volume.index < current_day].tail(20)
     current_day_volume = float(daily_volume.loc[current_day])
     average_volume_20d = (
         float(historical_daily_volumes.mean()) if len(historical_daily_volumes) == 20 else None
     )
+    volume_comparison_time = None
+    volume_history_values = []
+    if timeframe == "D":
+        volume_comparison_value = current_day_volume
+        volume_comparison_average = average_volume_20d
+        volume_comparison_label = "full-day volume"
+    else:
+        current_session = bars[bars.dt.dt.date == current_day].copy()
+        # FYERS 30-minute candle timestamps are the available time buckets.
+        # Use the latest returned bucket (nearest available scan-time bucket),
+        # so current and historical cumulative volumes end at the same time.
+        cutoff_time = current_session.dt.iloc[-1].time()
+        volume_comparison_time = cutoff_time.strftime("%H:%M")
+        current_day_intraday = float(
+            current_session.loc[current_session.dt.dt.time <= cutoff_time, "volume"].sum()
+        )
+        prior_dates = sorted(d for d in bars.dt.dt.date.unique() if d < current_day)[-20:]
+        for session_date in prior_dates:
+            session = bars[bars.dt.dt.date == session_date]
+            session_volume = float(
+                session.loc[session.dt.dt.time <= cutoff_time, "volume"].sum()
+            )
+            volume_history_values.append(session_volume)
+        volume_comparison_value = current_day_intraday
+        volume_comparison_average = (
+            float(np.mean(volume_history_values)) if len(volume_history_values) == 20 else None
+        )
     volume_above_20d_average = bool(
-        average_volume_20d is not None and current_day_volume > average_volume_20d
+        volume_comparison_average is not None
+        and volume_comparison_value > volume_comparison_average
     )
     sell = bool(
         not buy and below_previous_day_val and bearish_ema
@@ -192,14 +220,18 @@ def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=N
     relaxed_conditions = [
         "Supertrend direction is not a downside qualification gate.",
         "ATR expansion is a supporting diagnostic, not a mandatory downside gate.",
-        "Volume is required: current-day cumulative volume must exceed the average daily volume of the previous 20 completed trading sessions.",
+        ("Volume is required: current-day full-session volume must exceed the previous 20-session daily average."
+         if timeframe == "D" else
+         f"Volume is required: cumulative volume through {volume_comparison_time} must exceed the same-time average of the previous 20 sessions."),
         "Weekly/monthly profile containment is not required; latest candle low must break at least one available profile VAL.",
     ] if sell else []
     reasoning = (
         "DOWNSIDE: Previous Day VAL breakdown, EMA20 below EMA50, and latest-candle downside range expansion passed. "
         f"ATR expansion diagnostic: {'PASS' if atr_ok else 'FAIL/NOT CONFIRMED'}; "
         f"Supertrend diagnostic: {'RED' if st is False else 'GREEN' if st is True else 'N/A'}; "
-        f"Current-day volume: {current_day_volume:.0f}; previous-20-session average: {average_volume_20d:.0f} (PASS)."
+        (f"Current-day volume: {current_day_volume:.0f}; previous-20-session average: {average_volume_20d:.0f} (PASS)."
+         if timeframe == "D" else
+         f"Cumulative volume through {volume_comparison_time}: {volume_comparison_value:.0f}; same-time 20-session average: {volume_comparison_average:.0f} (PASS).")
         if sell else
         "STRICT: all original upside conditions passed."
     )
@@ -219,7 +251,7 @@ def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=N
       "breaksThrough":(f"{larger} VP range after Previous Day VAH breakout" if buy else "Previous Day VAL breakdown; weekly/monthly range filter not applied"),
       "sessionVwap":round(vwap,2) if vwap is not None else None,"supertrend":"GREEN" if st is True else "RED" if st is False else "N/A",
       "ema20":round(float(ema20),2),"ema50":round(float(ema50),2),"timeframe":"Daily" if timeframe=="D" else "30-minute" if timeframe=="30" else "5-minute",
-      "volumeDelta1hPct":vdelta,"currentDayVolumeAbove20DayAverage":"PASS" if volume_above_20d_average else "FAIL","currentDayVolume":current_day_volume,"averageDailyVolume20Sessions":round(average_volume_20d,2) if average_volume_20d is not None else None,"volumeHistorySessions":len(historical_daily_volumes),"atr5":round(float(a5.iloc[-1]),3) if pd.notna(a5.iloc[-1]) else None,"atr20":round(float(a20.iloc[-1]),3) if pd.notna(a20.iloc[-1]) else None,
+      "volumeDelta1hPct":vdelta,"currentDayVolumeAbove20DayAverage":"PASS" if volume_above_20d_average else "FAIL","currentDayVolume":round(volume_comparison_value,2),"averageDailyVolume20Sessions":round(volume_comparison_average,2) if volume_comparison_average is not None else None,"volumeHistorySessions":len(historical_daily_volumes) if timeframe == "D" else len(volume_history_values),"volumeComparisonTime":volume_comparison_time,"volumeComparisonMethod":"full-day" if timeframe == "D" else "same-time cumulative","atr5":round(float(a5.iloc[-1]),3) if pd.notna(a5.iloc[-1]) else None,"atr20":round(float(a20.iloc[-1]),3) if pd.notna(a20.iloc[-1]) else None,
       "bbwp":round(bbwp,2) if bbwp is not None else None,
       "bbwpStatus":"Contraction" if bbwp is not None and bbwp<15 else "Expansion" if bbwp is not None else "N/A",
       "pvoPct":round(pvo,2) if np.isfinite(pvo) else None,
