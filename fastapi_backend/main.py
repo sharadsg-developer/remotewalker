@@ -1159,7 +1159,7 @@ async def _run_volume_profile_scan(filters: dict) -> None:
         end_day = now.date() if market_open else now.date() - timedelta(days=1)
         start_day = end_day - timedelta(days=100 if market_open else 365)
         scan_tf = "30" if market_open else "D"
-        needs_rsi = bool((filters.get("uptrend") or {}).get("rsi_momentum") or (filters.get("downtrend") or {}).get("rsi_momentum"))
+        needs_intraday = bool((filters.get("uptrend") or {}).get("rsi_momentum") or (filters.get("downtrend") or {}).get("rsi_momentum") or (filters.get("uptrend") or {}).get("session_vwap") or (filters.get("downtrend") or {}).get("session_vwap"))
         up, down, errors = [], [], []
         quote_map, requests_made = {}, 0
         if market_open:
@@ -1185,7 +1185,7 @@ async def _run_volume_profile_scan(filters: dict) -> None:
                 if market_open and live_price is None: raise RuntimeError("Live FYERS quote unavailable; excluded rather than using stale close.")
                 candles=raw.get("candles",[])
                 rsi_candles=None
-                if needs_rsi and not market_open:
+                if needs_intraday and not market_open:
                     await asyncio.sleep(_VOLUME_PROFILE_INTERVAL)
                     rr=await asyncio.to_thread(_request_fyers_history,fyers,data={"symbol":f"NSE:{symbol}-EQ","resolution":"30","date_format":"1","range_from":(end_day-timedelta(days=100)).isoformat(),"range_to":end_day.isoformat(),"cont_flag":"1"})
                     requests_made+=1
