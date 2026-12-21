@@ -1195,13 +1195,13 @@ async def _run_volume_profile_scan(filters: dict) -> None:
                 live_price=quote_map.get(symbol)
                 if market_open and live_price is None: raise RuntimeError("Live FYERS quote unavailable; excluded rather than using stale close.")
                 candles=raw.get("candles",[])
-                # Always fetch a separate 5-minute history series for volume profiles.
-                # Daily/30-minute screening bars must not be used to calculate POC/VAH/VAL.
+                # Fetch dedicated 30-minute candles for all three profiles to match
+                # the user's Pine Script chart timeframe and profile methodology.
                 await asyncio.sleep(_VOLUME_PROFILE_INTERVAL)
-                profile_raw=await asyncio.to_thread(_request_fyers_history,fyers,data={"symbol":f"NSE:{symbol}-EQ","resolution":"5","date_format":"1","range_from":(end_day-timedelta(days=100)).isoformat(),"range_to":end_day.isoformat(),"cont_flag":"1"})
+                profile_raw=await asyncio.to_thread(_request_fyers_history,fyers,data={"symbol":f"NSE:{symbol}-EQ","resolution":"30","date_format":"1","range_from":(end_day-timedelta(days=100)).isoformat(),"range_to":end_day.isoformat(),"cont_flag":"1"})
                 requests_made+=1
                 if not isinstance(profile_raw,dict) or profile_raw.get("s")!="ok" or not profile_raw.get("candles"):
-                    raise RuntimeError("FYERS 5-minute history unavailable; volume profile levels cannot be calculated.")
+                    raise RuntimeError("FYERS 30-minute history unavailable; volume profile levels cannot be calculated.")
                 profile_candles=profile_raw.get("candles",[])
                 rsi_candles=None
                 if needs_intraday and not market_open:
@@ -1225,7 +1225,7 @@ async def _run_volume_profile_scan(filters: dict) -> None:
 
 @app.get("/scanner/volume-profile")
 async def get_volume_profile_scanner():
-    return {"scanner":"Volume Profile","status":_VOLUME_PROFILE_SCAN["status"],"progressPct":_VOLUME_PROFILE_SCAN["progress"],"scanned":_VOLUME_PROFILE_SCAN["scanned"],"total":_VOLUME_PROFILE_SCAN["total"],"matched":_VOLUME_PROFILE_SCAN["matched"],"failed":_VOLUME_PROFILE_SCAN["failed"],"uptrend":_VOLUME_PROFILE_SCAN["uptrend"],"downtrend":_VOLUME_PROFILE_SCAN["downtrend"],"activeFilters":_VOLUME_PROFILE_SCAN.get("activeFilters",{"uptrend":{},"downtrend":{}}),"errors":_VOLUME_PROFILE_SCAN["errors"],"message":_VOLUME_PROFILE_SCAN["message"],"requestIntervalSeconds":_VOLUME_PROFILE_INTERVAL,"timeframe":"30-minute" if _is_market_open_ist() else "Daily","profileTimeframe":"5-minute FYERS candles","profileMethod":"Estimated volume-at-price: each 5-minute candle's volume is distributed uniformly across its high-low range."}
+    return {"scanner":"Volume Profile","status":_VOLUME_PROFILE_SCAN["status"],"progressPct":_VOLUME_PROFILE_SCAN["progress"],"scanned":_VOLUME_PROFILE_SCAN["scanned"],"total":_VOLUME_PROFILE_SCAN["total"],"matched":_VOLUME_PROFILE_SCAN["matched"],"failed":_VOLUME_PROFILE_SCAN["failed"],"uptrend":_VOLUME_PROFILE_SCAN["uptrend"],"downtrend":_VOLUME_PROFILE_SCAN["downtrend"],"activeFilters":_VOLUME_PROFILE_SCAN.get("activeFilters",{"uptrend":{},"downtrend":{}}),"errors":_VOLUME_PROFILE_SCAN["errors"],"message":_VOLUME_PROFILE_SCAN["message"],"requestIntervalSeconds":_VOLUME_PROFILE_INTERVAL,"timeframe":"30-minute" if _is_market_open_ist() else "Daily","profileTimeframe":"30-minute FYERS candles","profileMethod":"Estimated volume-at-price: each 30-minute candle's volume is distributed uniformly across its high-low range."}
 
 
 @app.post("/scanner/volume-profile/start")
