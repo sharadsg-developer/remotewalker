@@ -674,6 +674,23 @@ async def evaluate_conditions(payload: EvaluatePayload):
 
 
 
+def _request_fyers_history(client: Any, *, data: Dict[str, Any]) -> Any:
+    """Call FYERS history safely if an instance attribute shadows the SDK method."""
+    instance_method = getattr(client, "history", None)
+    if callable(instance_method):
+        return instance_method(data=data)
+
+    # Resolve the SDK method on its class if a wrapper has shadowed the instance name.
+    class_method = getattr(type(client), "history", None)
+    if callable(class_method):
+        return class_method(client, data=data)
+
+    raise TypeError(
+        "FYERS history endpoint is not callable: "
+        f"client={type(client).__name__}, instance_attribute_type={type(instance_method).__name__}."
+    )
+
+
 # MACD & Stochastics scanner background job state.
 _MACD_STOCH_SCAN: Dict[str, Any] = {
     "job_id": None,
@@ -800,7 +817,8 @@ async def _run_macd_stochastics_scan() -> None:
                         await asyncio.sleep(_MACD_STOCH_REQUEST_INTERVAL)
                     try:
                         response = await asyncio.to_thread(
-                            fyers.history,
+                            _request_fyers_history,
+                            fyers,
                             data={
                                 "symbol": f"NSE:{symbol}-EQ",
                                 "resolution": "D",
@@ -849,7 +867,8 @@ async def _run_macd_stochastics_scan() -> None:
                                 await asyncio.sleep(_MACD_STOCH_REQUEST_INTERVAL)
                             try:
                                 vwap_response = await asyncio.to_thread(
-                                    fyers.history,
+                                    _request_fyers_history,
+                            fyers,
                                     data={
                                         "symbol": f"NSE:{symbol}-EQ",
                                         "resolution": "5",
