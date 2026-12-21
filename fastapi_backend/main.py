@@ -1134,6 +1134,11 @@ async def restart_macd_stochastics_scanner():
 
 
 
+class VolumeProfileFilters(BaseModel):
+    uptrend: Dict[str, bool] = Field(default_factory=dict)
+    downtrend: Dict[str, bool] = Field(default_factory=dict)
+
+
 # Volume Profile scanner — independent background job.
 _VOLUME_PROFILE_SCAN: Dict[str, Any] = {"status":"idle","progress":0,"scanned":0,"total":500,"matched":0,"failed":0,"uptrend":[],"downtrend":[],"scan_diagnostics":[],"atr5_above_atr20_pass_count":0,"downside_range_expansion_pass_count":0,"both_new_checks_pass_count":0,"errors":[],"message":"Scanner has not been started."}
 _VOLUME_PROFILE_TASK: Optional[asyncio.Task] = None
