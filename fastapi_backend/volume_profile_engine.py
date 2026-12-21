@@ -185,7 +185,7 @@ def calculate_volume_profile_row(symbol: str, candles: list, quote_ltp: float | 
     prev_day = max(profile_prior.dt.dt.date) if not profile_prior.empty else None
     pd_df = profile_prior[profile_prior.dt.dt.date == prev_day] if prev_day is not None else profile_bars.iloc[0:0]
     # Anchor rolling windows to the end of the latest completed reference day.
-    reference_end = pd.Timestamp(profile_current_day) + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)
+    reference_end = pd.Timestamp(profile_current_day, tz=IST) + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)
     pw_df = profile_bars[profile_bars.dt >= reference_end - pd.Timedelta(days=7)]
     pm_df = profile_bars[profile_bars.dt >= reference_end - pd.Timedelta(days=30)]
     pday, pweek, pmonth = map(lambda frame: _profile(frame, 100, 70.0), (pd_df, pw_df, pm_df))
