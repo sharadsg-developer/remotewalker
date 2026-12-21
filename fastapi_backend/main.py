@@ -1195,6 +1195,14 @@ async def _run_volume_profile_scan(filters: dict) -> None:
                 live_price=quote_map.get(symbol)
                 if market_open and live_price is None: raise RuntimeError("Live FYERS quote unavailable; excluded rather than using stale close.")
                 candles=raw.get("candles",[])
+                # Always fetch a separate 5-minute history series for volume profiles.
+                # Daily/30-minute screening bars must not be used to calculate POC/VAH/VAL.
+                await asyncio.sleep(_VOLUME_PROFILE_INTERVAL)
+                profile_raw=await asyncio.to_thread(_request_fyers_history,fyers,data={"symbol":f"NSE:{symbol}-EQ","resolution":"5","date_format":"1","range_from":(end_day-timedelta(days=100)).isoformat(),"range_to":end_day.isoformat(),"cont_flag":"1"})
+                requests_made+=1
+                if not isinstance(profile_raw,dict) or profile_raw.get("s")!="ok" or not profile_raw.get("candles"):
+                    raise RuntimeError("FYERS 5-minute history unavailable; volume profile levels cannot be calculated.")
+                profile_candles=profile_raw.get("candles",[])
                 rsi_candles=None
                 if needs_intraday and not market_open:
                     await asyncio.sleep(_VOLUME_PROFILE_INTERVAL)
@@ -1203,7 +1211,7 @@ async def _run_volume_profile_scan(filters: dict) -> None:
                     if not isinstance(rr,dict) or rr.get("s")!="ok":
                         raise RuntimeError("FYERS 30-minute history unavailable; RSI Momentum not evaluated.")
                     rsi_candles=rr.get("candles",[])
-                row=calculate_volume_profile_row(symbol,candles,quote_ltp=live_price,market_open=market_open,timeframe=scan_tf,filters=filters,rsi_candles=rsi_candles)
+                row=calculate_volume_profile_row(symbol,candles,quote_ltp=live_price,market_open=market_open,timeframe=scan_tf,filters=filters,rsi_candles=rsi_candles,profile_candles=profile_candles)
                 if row:
                     (up if row["trend"]=="UPTREND" else down).append(row)
             except Exception as exc:
