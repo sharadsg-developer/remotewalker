@@ -120,141 +120,173 @@ def calculate_volume_profile_diagnostics(symbol: str,candles:list,quote_ltp:floa
     if st is not None: result["bearishSupertrend"]="PASS" if not st else "FAIL"
     return result
 
-def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=None,market_open:bool=False,timeframe:str="5")->dict|None:
-    df=_frame(candles)
-    if df.empty:return None
-    if timeframe=="D":
-        bars=df.copy()
-    else:
-        bars=df.copy()
-    if len(bars)<55:return None
-    dates=sorted(bars.dt.dt.date.unique())
-    if len(dates)<3:return None
-    current_day=dates[-1]
-    prev=bars[bars.dt.dt.date<current_day]
-    prev_day=max(prev.dt.dt.date)
-    pd_df=prev[prev.dt.dt.date==prev_day]
-    week_start=current_day-pd.Timedelta(days=current_day.weekday())
-    week=bars[bars.dt.dt.date<week_start]
-    if week.empty:return None
-    week_end=max(week.dt.dt.date); week_start_prev=week_end-pd.Timedelta(days=week_end.weekday())
-    pw_df=week[week.dt.dt.date>=week_start_prev]
-    month_start=current_day.replace(day=1)
-    month=bars[bars.dt.dt.date<month_start]
-    if month.empty:return None
-    month_key=max((x.year,x.month) for x in month.dt.dt.date)
-    pm_df=month[month.dt.dt.date.map(lambda x:(x.year,x.month)==month_key)]
-    pday,pweek,pmonth=map(_profile,(pd_df,pw_df,pm_df))
-    # Previous-day profile is required for the strict upside breakout.
-    # Weekly/monthly profiles are optional so they cannot block downside candidates.
-    if pday["vah"] is None or pday["val"] is None:return None
-    a5=_atr(bars,5); a20=_atr(bars,20)
-    atr_data_available=bool(pd.notna(a5.iloc[-1]) and pd.notna(a20.iloc[-1]))
-    cross=bool(atr_data_available and len(bars)>1 and pd.notna(a5.iloc[-2]) and pd.notna(a20.iloc[-2]) and a5.iloc[-2]<=a20.iloc[-2] and a5.iloc[-1]>a20.iloc[-1])
-    atr_ok=bool(atr_data_available and (cross or (len(bars)>3 and pd.notna(a5.iloc[-2]) and a5.iloc[-1]>a20.iloc[-1] and a5.iloc[-1]>a5.iloc[-2])))
-    ema20=bars.close.ewm(span=20,adjust=False,min_periods=20).mean().iloc[-1]
-    ema50=bars.close.ewm(span=50,adjust=False,min_periods=50).mean().iloc[-1]
-    st=_supertrend(bars)
-    if pd.isna(ema20) or pd.isna(ema50):return None
-    price=float(quote_ltp if market_open and quote_ltp and quote_ltp>0 else bars.close.iloc[-1])
-    narrow_width=pday["vah"]-pday["val"]
-    larger=next((name for name,p in (("Previous Week",pweek),("Previous Month",pmonth)) if p["vah"] is not None and p["val"] is not None and p["val"]<=price<=p["vah"] and (p["vah"]-p["val"])>narrow_width),None)
-    buy=bool(st and ema20>ema50 and atr_ok and price>pday["vah"] and larger)
+def calculate_volume_profile_row(symbol: str, candles: list, quote_ltp: float | None = None,
+                                market_open: bool = False, timeframe: str = "5",
+                                filters: dict | None = None, rsi_candles: list | None = None) -> dict | None:
+    """Return a row only when every selected filter for its direction passes."""
+    bars = _frame(candles)
+    if bars.empty:
+        return None
+    # During a live session, exclude the still-forming 30-minute candle.
+    if market_open and timeframe == "30" and len(bars):
+        if bars.dt.iloc[-1] + pd.Timedelta(minutes=30) > datetime.now(IST):
+            bars = bars.iloc[:-1].reset_index(drop=True)
+    if len(bars) < 55:
+        return None
 
-    # Upside qualification remains unchanged. Downside requires Previous Day
-    # VAL breakdown, bearish EMA alignment, and latest-candle low below at
-    # least one available previous-day/week/month profile VAL.
-    bearish_ema = ema20 < ema50
-    below_previous_day_val = price < pday["val"]
-    latest_low = float(bars.low.iloc[-1])
-    downside_range_expansion = any(
-        profile["val"] is not None and latest_low < float(profile["val"])
-        for profile in (pday, pweek, pmonth)
-    )
-    # Daily scans retain the full-session volume comparison. Intraday 30-minute
-    # scans compare cumulative volume through the latest available 30-minute
-    # candle timestamp with the same time-of-day cutoff in the prior 20 sessions.
-    daily_volume = bars.groupby(bars.dt.dt.date).volume.sum()
-    historical_daily_volumes = daily_volume[daily_volume.index < current_day].tail(20)
-    current_day_volume = float(daily_volume.loc[current_day])
-    average_volume_20d = (
-        float(historical_daily_volumes.mean()) if len(historical_daily_volumes) == 20 else None
-    )
-    volume_comparison_time = None
-    volume_history_values = []
+    selected = filters or {}
+    up_keys = {k for k, v in (selected.get("uptrend") or {}).items() if v is True}
+    down_keys = {k for k, v in (selected.get("downtrend") or {}).items() if v is True}
+    if not up_keys and not down_keys:
+        return None
+
+    dates = sorted(bars.dt.dt.date.unique())
+    current_day = dates[-1]
+    prior = bars[bars.dt.dt.date < current_day]
+    if prior.empty:
+        return None
+    prev_day = max(prior.dt.dt.date)
+    pd_df = prior[prior.dt.dt.date == prev_day]
+    week_start = current_day - pd.Timedelta(days=current_day.weekday())
+    week = bars[bars.dt.dt.date < week_start]
+    if week.empty:
+        pw_df = week
+    else:
+        week_end = max(week.dt.dt.date)
+        pw_df = week[week.dt.dt.date >= week_end - pd.Timedelta(days=week_end.weekday())]
+    month = bars[bars.dt.dt.date < current_day.replace(day=1)]
+    if month.empty:
+        pm_df = month
+    else:
+        month_key = max((x.year, x.month) for x in month.dt.dt.date)
+        pm_df = month[month.dt.dt.date.map(lambda x: (x.year, x.month) == month_key)]
+    pday, pweek, pmonth = map(_profile, (pd_df, pw_df, pm_df))
+    day_ok = pday["vah"] is not None and pday["val"] is not None
+    week_ok = pweek["vah"] is not None and pweek["val"] is not None
+    month_ok = pmonth["vah"] is not None and pmonth["val"] is not None
+
+    price = float(quote_ltp if market_open and quote_ltp is not None and quote_ltp > 0 else bars.close.iloc[-1])
+    previous_close = float(bars.close.iloc[-2])
+    prev_day_up = bool(day_ok and previous_close <= pday["vah"] and price > pday["vah"])
+    prev_day_down = bool(day_ok and previous_close >= pday["val"] and price < pday["val"])
+    all_vahs = bool(day_ok and week_ok and month_ok and previous_close <= min(pday["vah"],pweek["vah"],pmonth["vah"]) and price > max(pday["vah"],pweek["vah"],pmonth["vah"]))
+    all_vals = bool(day_ok and week_ok and month_ok and previous_close >= max(pday["val"],pweek["val"],pmonth["val"]) and price < min(pday["val"],pweek["val"],pmonth["val"]))
+
+    a5, a20 = _atr(bars,5), _atr(bars,20)
+    atr_pass = bool(pd.notna(a5.iloc[-1]) and pd.notna(a20.iloc[-1]) and pd.notna(a5.iloc[-2]) and a5.iloc[-1] > a20.iloc[-1] and a5.iloc[-1] > a5.iloc[-2])
+    candle_range_pass = bool((bars.high.iloc[-1]-bars.low.iloc[-1]) > (bars.high.iloc[-2]-bars.low.iloc[-2]))
+    wider_month = bool(month_ok and day_ok and (pmonth["vah"]-pmonth["val"]) > (pday["vah"]-pday["val"]))
+    value_area_up = bool(wider_month and previous_close <= pday["vah"] and price > pday["vah"] and pmonth["val"] <= price <= pmonth["vah"])
+    value_area_down = bool(wider_month and previous_close >= pday["val"] and price < pday["val"] and pmonth["val"] <= price <= pmonth["vah"])
+
+    # RSI is always calculated from 30-minute candles, including off-market scans.
+    rsi_frame = _frame(rsi_candles) if rsi_candles else (bars if timeframe == "30" else pd.DataFrame())
+    rsi_up = rsi_down = False
+    rsi_change = None
+    if len(rsi_frame) >= 17:
+        close = rsi_frame.close
+        delta = close.diff()
+        gain = delta.clip(lower=0).ewm(alpha=1/14,adjust=False,min_periods=14).mean()
+        loss = (-delta.clip(upper=0)).ewm(alpha=1/14,adjust=False,min_periods=14).mean()
+        rsi = 100 - 100/(1 + gain/loss.replace(0,np.nan))
+        if pd.notna(rsi.iloc[-1]) and pd.notna(rsi.iloc[-2]) and float(rsi.iloc[-2]) != 0:
+            rsi_change = (float(rsi.iloc[-1])-float(rsi.iloc[-2]))/abs(float(rsi.iloc[-2]))*100
+            rsi_up, rsi_down = rsi_change > 0.5, rsi_change > -0.5
+
+    st = _supertrend(bars,14,3.0)
+    fast_n, slow_n = (20,50) if timeframe == "D" else (9,21)
+    ema_fast = bars.close.ewm(span=fast_n,adjust=False,min_periods=fast_n).mean().iloc[-1]
+    ema_slow = bars.close.ewm(span=slow_n,adjust=False,min_periods=slow_n).mean().iloc[-1]
+    ema_up = bool(pd.notna(ema_fast) and pd.notna(ema_slow) and ema_fast > ema_slow)
+    ema_down = bool(pd.notna(ema_fast) and pd.notna(ema_slow) and ema_fast < ema_slow)
+
+    volume_pass = False
+    volume_time = None
+    volume_value = volume_average = None
     if timeframe == "D":
-        volume_comparison_value = current_day_volume
-        volume_comparison_average = average_volume_20d
-        volume_comparison_label = "full-day volume"
+        daily = bars.groupby(bars.dt.dt.date).volume.sum()
+        history = daily[daily.index < current_day].tail(20)
+        if current_day in daily.index and len(history) == 20:
+            volume_value, volume_average = float(daily.loc[current_day]), float(history.mean())
+            volume_pass = volume_value > volume_average
     else:
-        current_session = bars[bars.dt.dt.date == current_day].copy()
-        # FYERS 30-minute candle timestamps are the available time buckets.
-        # Use the latest returned bucket (nearest available scan-time bucket),
-        # so current and historical cumulative volumes end at the same time.
-        cutoff_time = current_session.dt.iloc[-1].time()
-        volume_comparison_time = cutoff_time.strftime("%H:%M")
-        current_day_intraday = float(
-            current_session.loc[current_session.dt.dt.time <= cutoff_time, "volume"].sum()
-        )
-        prior_dates = sorted(d for d in bars.dt.dt.date.unique() if d < current_day)[-20:]
-        for session_date in prior_dates:
-            session = bars[bars.dt.dt.date == session_date]
-            session_volume = float(
-                session.loc[session.dt.dt.time <= cutoff_time, "volume"].sum()
-            )
-            volume_history_values.append(session_volume)
-        volume_comparison_value = current_day_intraday
-        volume_comparison_average = (
-            float(np.mean(volume_history_values)) if len(volume_history_values) == 20 else None
-        )
-    volume_above_20d_average = bool(
-        volume_comparison_average is not None
-        and volume_comparison_value > volume_comparison_average
-    )
-    sell = bool(
-        not buy and below_previous_day_val and bearish_ema
-        and downside_range_expansion and volume_above_20d_average
-    )
-    if not (buy or sell):return None
+        session = bars[bars.dt.dt.date == current_day]
+        if not session.empty:
+            latest = session.iloc[-1]
+            bucket_time = latest.dt.time()
+            volume_time = bucket_time.strftime("%H:%M")
+            volume_value = float(latest.volume)
+            history_values = []
+            for d in sorted(x for x in bars.dt.dt.date.unique() if x < current_day)[-20:]:
+                same_bucket = bars[(bars.dt.dt.date == d) & (bars.dt.dt.time == bucket_time)]
+                if not same_bucket.empty:
+                    history_values.append(float(same_bucket.volume.iloc[-1]))
+            if len(history_values) == 20:
+                volume_average = float(np.mean(history_values))
+                volume_pass = volume_value > volume_average
 
-    relaxed_conditions = [
-        "Supertrend direction is not a downside qualification gate.",
-        "ATR expansion is a supporting diagnostic, not a mandatory downside gate.",
-        ("Volume is required: current-day full-session volume must exceed the previous 20-session daily average."
-         if timeframe == "D" else
-         f"Volume is required: cumulative volume through {volume_comparison_time} must exceed the same-time average of the previous 20 sessions."),
-        "Weekly/monthly profile containment is not required; latest candle low must break at least one available profile VAL.",
-    ] if sell else []
-    reasoning = (
-        "DOWNSIDE: Previous Day VAL breakdown, EMA20 below EMA50, and latest-candle downside range expansion passed. "
-        f"ATR expansion diagnostic: {'PASS' if atr_ok else 'FAIL/NOT CONFIRMED'}; "
-        f"Supertrend diagnostic: {'RED' if st is False else 'GREEN' if st is True else 'N/A'}; "
-        + (f"Current-day volume: {current_day_volume:.0f}; previous-20-session average: {average_volume_20d:.0f} (PASS)."
-           if timeframe == "D" else
-           f"Cumulative volume through {volume_comparison_time}: {volume_comparison_value:.0f}; same-time 20-session average: {volume_comparison_average:.0f} (PASS).")
-        if sell else
-        "STRICT: all original upside conditions passed."
-    )
-    today=bars[bars.dt.dt.date==current_day]
-    vwap=float((today.close*today.volume).sum()/today.volume.sum()) if timeframe!="D" and today.volume.sum()>0 else None
-    hour_delta=round(price-float(bars.close.iloc[-13]),2) if timeframe!="D" and len(bars)>=13 else None
-    recent=float(bars.volume.tail(12).sum()); prior=float(bars.volume.iloc[-24:-12].sum())
-    vdelta=round((recent-prior)/prior*100,2) if prior>0 and timeframe!="D" else None
-    mid=bars.close.rolling(20).mean(); sd=bars.close.rolling(20).std(ddof=0)
-    width=4*2*sd/mid.replace(0,np.nan)
-    pct=width.rolling(100).apply(lambda x:100*np.count_nonzero(x<=x[-1])/len(x),raw=True).rolling(7).mean()
-    bbwp=float(pct.iloc[-1]) if pd.notna(pct.iloc[-1]) else None
-    e12=bars.volume.ewm(span=12,adjust=False).mean(); e26=bars.volume.ewm(span=26,adjust=False).mean()
-    pvo=float(((e12-e26)/e26.replace(0,np.nan)*100).iloc[-1])
-    return {"symbol":symbol,"signal":"BUY" if buy else "SELL","trend":"UPTREND" if buy else "DOWNTREND","direction":"Uptrend" if buy else "Downtrend",
-      "price":round(price,2),"hourDelta":hour_delta,"previousDay":pday,"previousWeek":pweek,"previousMonth":pmonth,
-      "breaksThrough":(f"{larger} VP range after Previous Day VAH breakout" if buy else "Previous Day VAL breakdown; weekly/monthly range filter not applied"),
-      "sessionVwap":round(vwap,2) if vwap is not None else None,"supertrend":"GREEN" if st is True else "RED" if st is False else "N/A",
-      "ema20":round(float(ema20),2),"ema50":round(float(ema50),2),"timeframe":"Daily" if timeframe=="D" else "30-minute" if timeframe=="30" else "5-minute",
-      "volumeDelta1hPct":vdelta,"currentDayVolumeAbove20DayAverage":"PASS" if volume_above_20d_average else "FAIL","currentDayVolume":round(volume_comparison_value,2),"averageDailyVolume20Sessions":round(volume_comparison_average,2) if volume_comparison_average is not None else None,"volumeHistorySessions":len(historical_daily_volumes) if timeframe == "D" else len(volume_history_values),"volumeComparisonTime":volume_comparison_time,"volumeComparisonMethod":"full-day" if timeframe == "D" else "same-time cumulative","atr5":round(float(a5.iloc[-1]),3) if pd.notna(a5.iloc[-1]) else None,"atr20":round(float(a20.iloc[-1]),3) if pd.notna(a20.iloc[-1]) else None,
-      "bbwp":round(bbwp,2) if bbwp is not None else None,
-      "bbwpStatus":"Contraction" if bbwp is not None and bbwp<15 else "Expansion" if bbwp is not None else "N/A",
-      "pvoPct":round(pvo,2) if np.isfinite(pvo) else None,
-      "qualification":"relaxed" if sell else "strict",
-      "relaxedConditions":relaxed_conditions if sell else [],
-      "reasoning":reasoning}
+    vwap = None
+    if timeframe != "D":
+        session = bars[bars.dt.dt.date == current_day]
+        if not session.empty and session.volume.sum() > 0:
+            typical = (session.high + session.low + session.close) / 3
+            vwap = float((typical * session.volume).sum() / session.volume.sum())
+
+    up_eval = {
+        "previous_day_vah": prev_day_up, "all_three_vahs": all_vahs,
+        "atr_expansion": atr_pass, "candle_range_expansion": candle_range_pass,
+        "value_area_range_expansion": value_area_up, "rsi_momentum": rsi_up,
+        "supertrend": st is True, "volume": volume_pass,
+        "session_vwap": vwap is not None and price > vwap, "ema_trend": ema_up,
+    }
+    down_eval = {
+        "previous_day_val": prev_day_down, "all_three_vals": all_vals,
+        "atr_expansion": atr_pass, "candle_range_expansion": candle_range_pass,
+        "value_area_range_expansion": value_area_down, "rsi_momentum": rsi_down,
+        "supertrend": st is False, "volume": volume_pass,
+        "session_vwap": vwap is not None and price < vwap, "ema_trend": ema_down,
+    }
+    up_pass = bool(up_keys) and all(up_eval.get(k,False) for k in up_keys)
+    down_pass = bool(down_keys) and all(down_eval.get(k,False) for k in down_keys)
+    if up_pass == down_pass:
+        return None
+
+    daily = bars.groupby(bars.dt.dt.date).volume.sum()
+    daily_history = daily[daily.index < current_day].tail(20)
+    avg_daily = float(daily_history.mean()) if len(daily_history)==20 else None
+    recent = float(bars.volume.tail(2).sum())
+    earlier = float(bars.volume.iloc[-4:-2].sum()) if len(bars)>=4 else 0.0
+    vdelta = round((recent-earlier)/earlier*100,2) if earlier>0 and timeframe!="D" else None
+    mid, sd = bars.close.rolling(20).mean(), bars.close.rolling(20).std(ddof=0)
+    width = 8*sd/mid.replace(0,np.nan)
+    pct = width.rolling(100).apply(lambda x:100*np.count_nonzero(x<=x[-1])/len(x),raw=True).rolling(7).mean()
+    bbwp = float(pct.iloc[-1]) if pd.notna(pct.iloc[-1]) else None
+    e12, e26 = bars.volume.ewm(span=12,adjust=False).mean(), bars.volume.ewm(span=26,adjust=False).mean()
+    pvo = float(((e12-e26)/e26.replace(0,np.nan)*100).iloc[-1])
+    up = bool(up_pass)
+    return {
+        "symbol":symbol,"signal":"BUY" if up else "SELL","trend":"UPTREND" if up else "DOWNTREND",
+        "direction":"Uptrend" if up else "Downtrend","price":round(price,2),
+        "hourDelta":round(price-float(bars.close.iloc[-3]),2) if timeframe!="D" and len(bars)>=3 else None,
+        "previousDay":pday,"previousWeek":pweek,"previousMonth":pmonth,
+        "breaksThrough":"Selected VAH conditions passed" if up else "Selected VAL conditions passed",
+        "sessionVwap":round(vwap,2) if vwap is not None else None,
+        "supertrend":"GREEN" if st is True else "RED" if st is False else "N/A",
+        "ema20":round(float(ema_fast),2) if pd.notna(ema_fast) else None,
+        "ema50":round(float(ema_slow),2) if pd.notna(ema_slow) else None,
+        "timeframe":"Daily" if timeframe=="D" else "30-minute",
+        "volumeDelta1hPct":vdelta,"volumeComparisonTime":volume_time,
+        "currentDayVolumeAbove20DayAverage":"PASS" if volume_pass else "FAIL",
+        "currentDayVolume":round(volume_value,2) if volume_value is not None else None,
+        "averageDailyVolume20Sessions":round(volume_average,2) if volume_average is not None else None,
+        "volumeHistorySessions":20 if volume_average is not None else 0,
+        "volumeComparisonMethod":"full-day" if timeframe=="D" else "single 30-minute bucket",
+        "atr5":round(float(a5.iloc[-1]),3) if pd.notna(a5.iloc[-1]) else None,
+        "atr20":round(float(a20.iloc[-1]),3) if pd.notna(a20.iloc[-1]) else None,
+        "bbwp":round(bbwp,2) if bbwp is not None else None,
+        "bbwpStatus":"Contraction" if bbwp is not None and bbwp<15 else "Expansion" if bbwp is not None else "N/A",
+        "pvoPct":round(pvo,2) if np.isfinite(pvo) else None,
+        "filterResults":{"uptrend":up_eval,"downtrend":down_eval},
+        "selectedFilters":{"uptrend":sorted(up_keys),"downtrend":sorted(down_keys)},
+        "rsiChangePct":round(rsi_change,3) if rsi_change is not None else None,
+    }
