@@ -135,7 +135,7 @@ def calculate_volume_profile_row(symbol: str, candles: list, quote_ltp: float | 
         # the first 30-minute candle has completed.
         if bars.empty or bars.dt.iloc[-1].date() != datetime.now(IST).date():
             return None
-    if len(bars) < 55:
+    if len(bars) < 2:
         return None
 
     selected = filters or {}
@@ -147,10 +147,8 @@ def calculate_volume_profile_row(symbol: str, candles: list, quote_ltp: float | 
     dates = sorted(bars.dt.dt.date.unique())
     current_day = dates[-1]
     prior = bars[bars.dt.dt.date < current_day]
-    if prior.empty:
-        return None
-    prev_day = max(prior.dt.dt.date)
-    pd_df = prior[prior.dt.dt.date == prev_day]
+    prev_day = max(prior.dt.dt.date) if not prior.empty else None
+    pd_df = prior[prior.dt.dt.date == prev_day] if prev_day is not None else bars.iloc[0:0]
     week_start = current_day - pd.Timedelta(days=current_day.weekday())
     week = bars[bars.dt.dt.date < week_start]
     if week.empty:
