@@ -180,7 +180,8 @@ def calculate_volume_profile_row(symbol: str, candles: list, quote_ltp: float | 
     value_area_down = bool(wider_month and previous_close >= pday["val"] and price < pday["val"] and pmonth["val"] <= price <= pmonth["vah"])
 
     # RSI is always calculated from 30-minute candles, including off-market scans.
-    rsi_frame = _frame(rsi_candles) if rsi_candles else (bars if timeframe == "30" else pd.DataFrame())
+    intraday_frame = _frame(rsi_candles) if rsi_candles else (bars if timeframe == "30" else pd.DataFrame())
+    rsi_frame = intraday_frame
     rsi_up = rsi_down = False
     rsi_change = None
     if len(rsi_frame) >= 17:
@@ -226,8 +227,10 @@ def calculate_volume_profile_row(symbol: str, candles: list, quote_ltp: float | 
                 volume_pass = volume_value > volume_average
 
     vwap = None
-    if timeframe != "D":
-        session = bars[bars.dt.dt.date == current_day]
+    vwap_source = intraday_frame if timeframe == "D" else bars
+    if not vwap_source.empty:
+        vwap_day = max(vwap_source.dt.dt.date)
+        session = vwap_source[vwap_source.dt.dt.date == vwap_day]
         if not session.empty and session.volume.sum() > 0:
             typical = (session.high + session.low + session.close) / 3
             vwap = float((typical * session.volume).sum() / session.volume.sum())
