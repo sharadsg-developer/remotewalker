@@ -128,14 +128,12 @@ def calculate_volume_profile_row(symbol: str, candles: list, quote_ltp: float | 
     bars = _frame(candles)
     if bars.empty:
         return None
-    # During a live session, exclude the still-forming 30-minute candle.
-    if market_open and timeframe == "30" and len(bars):
-        if bars.dt.iloc[-1] + pd.Timedelta(minutes=30) > datetime.now(IST):
-            bars = bars.iloc[:-1].reset_index(drop=True)
-        # Do not reuse yesterday's final bar as today's "current" bar before
-        # the first 30-minute candle has completed.
-        if bars.empty or bars.dt.iloc[-1].date() != datetime.now(IST).date():
-            return None
+    # Every calculation must use the latest fully completed trading session.
+    # During live market hours, discard ALL candles from today, not merely the
+    # currently forming candle. This prevents partial-session prices/indicators.
+    if market_open:
+        today = datetime.now(IST).date()
+        bars = bars[bars.dt.dt.date < today].reset_index(drop=True)
     if len(bars) < 2:
         return None
 
@@ -150,7 +148,11 @@ def calculate_volume_profile_row(symbol: str, candles: list, quote_ltp: float | 
     profile_bars = _frame(profile_candles) if profile_candles is not None else bars.copy()
     if profile_bars.empty:
         return None
+    # Do not let an in-progress current session influence profile levels or VWAP.
+    profile_bars = profile_bars[profile_bars.dt.dt.date <= current_day].reset_index(drop=True)
     profile_dates = sorted(profile_bars.dt.dt.date.unique())
+    if not profile_dates or profile_dates[-1] != current_day:
+        return None
     profile_current_day = profile_dates[-1]
     profile_prior = profile_bars[profile_bars.dt.dt.date < profile_current_day]
     prev_day = max(profile_prior.dt.dt.date) if not profile_prior.empty else None
@@ -183,9 +185,9 @@ def calculate_volume_profile_row(symbol: str, candles: list, quote_ltp: float | 
     previous_month_profile_end = max(pm_df.dt.dt.date).isoformat() if not pm_df.empty else None
     reference_session_date = current_day.isoformat()
 
-    # Off-market price is the close of the latest completed FYERS daily candle.
-    # Live price is the current FYERS quote; profiles use completed historical sessions.
-    price = float(quote_ltp if market_open and quote_ltp is not None and quote_ltp > 0 else bars.close.iloc[-1])
+    # Use only the close of the latest fully completed session in every mode.
+    # Never substitute live LTP or a partial-session candle.
+    price = float(bars.close.iloc[-1])
     previous_close = float(bars.close.iloc[-2])
     prev_day_up = bool(day_ok and previous_close <= pday["vah"] and price > pday["vah"])
     prev_day_down = bool(day_ok and previous_close >= pday["val"] and price < pday["val"])
@@ -199,8 +201,10 @@ def calculate_volume_profile_row(symbol: str, candles: list, quote_ltp: float | 
     value_area_up = bool(wider_month and previous_close <= pday["vah"] and price > pday["vah"] and pmonth["val"] <= price <= pmonth["vah"])
     value_area_down = bool(wider_month and previous_close >= pday["val"] and price < pday["val"] and pmonth["val"] <= price <= pmonth["vah"])
 
-    # RSI is always calculated from 30-minute candles, including off-market scans.
+    # RSI uses 30-minute candles only through the same completed reference session.
     intraday_frame = _frame(rsi_candles) if rsi_candles else (bars if timeframe == "30" else pd.DataFrame())
+    if not intraday_frame.empty:
+        intraday_frame = intraday_frame[intraday_frame.dt.dt.date <= current_day].reset_index(drop=True)
     rsi_frame = intraday_frame
     rsi_up = rsi_down = False
     rsi_change = None
@@ -221,39 +225,24 @@ def calculate_volume_profile_row(symbol: str, candles: list, quote_ltp: float | 
     ema_up = bool(pd.notna(ema_fast) and pd.notna(ema_slow) and ema_fast > ema_slow)
     ema_down = bool(pd.notna(ema_fast) and pd.notna(ema_slow) and ema_fast < ema_slow)
 
+    # Compare full-session volume for the latest completed day with the
+    # average full-session volume of the preceding 20 completed sessions.
     volume_pass = False
     volume_time = None
     volume_value = volume_average = None
-    if timeframe == "D":
-        daily = bars.groupby(bars.dt.dt.date).volume.sum()
-        history = daily[daily.index < current_day].tail(20)
-        if current_day in daily.index and len(history) == 20:
-            volume_value, volume_average = float(daily.loc[current_day]), float(history.mean())
-            volume_pass = volume_value > volume_average
-    else:
-        session = bars[bars.dt.dt.date == current_day]
-        if not session.empty:
-            latest = session.iloc[-1]
-            bucket_time = latest.dt.time()
-            volume_time = bucket_time.strftime("%H:%M")
-            volume_value = float(latest.volume)
-            history_values = []
-            for d in sorted(x for x in bars.dt.dt.date.unique() if x < current_day)[-20:]:
-                same_bucket = bars[(bars.dt.dt.date == d) & (bars.dt.dt.time == bucket_time)]
-                if not same_bucket.empty:
-                    history_values.append(float(same_bucket.volume.iloc[-1]))
-            if len(history_values) == 20:
-                volume_average = float(np.mean(history_values))
-                volume_pass = volume_value > volume_average
+    daily = bars.groupby(bars.dt.dt.date).volume.sum()
+    history = daily[daily.index < current_day].tail(20)
+    if current_day in daily.index and len(history) == 20:
+        volume_value, volume_average = float(daily.loc[current_day]), float(history.mean())
+        volume_pass = volume_value > volume_average
 
+    # VWAP is calculated from 5-minute candles for the latest completed session.
     vwap = None
-    vwap_source = intraday_frame if timeframe == "D" else bars
-    if not vwap_source.empty:
-        vwap_day = max(vwap_source.dt.dt.date)
-        session = vwap_source[vwap_source.dt.dt.date == vwap_day]
-        if not session.empty and session.volume.sum() > 0:
-            typical = (session.high + session.low + session.close) / 3
-            vwap = float((typical * session.volume).sum() / session.volume.sum())
+    vwap_source = profile_bars
+    session = vwap_source[vwap_source.dt.dt.date == current_day]
+    if not session.empty and session.volume.sum() > 0:
+        typical = (session.high + session.low + session.close) / 3
+        vwap = float((typical * session.volume).sum() / session.volume.sum())
 
     up_eval = {
         "previous_day_vah": prev_day_up, "all_three_vahs": all_vahs,
@@ -298,7 +287,7 @@ def calculate_volume_profile_row(symbol: str, candles: list, quote_ltp: float | 
         "previousWeekProfileEndDate":previous_week_profile_end,
         "previousMonthProfileStartDate":previous_month_profile_start,
         "previousMonthProfileEndDate":previous_month_profile_end,
-        "priceSource":"Live FYERS LTP" if market_open else "Last completed daily candle close",
+        "priceSource":"Last fully completed trading session close",
         "breaksThrough":"Selected VAH conditions passed" if up else "Selected VAL conditions passed",
         "sessionVwap":round(vwap,2) if vwap is not None else None,
         "supertrend":"GREEN" if st is True else "RED" if st is False else "N/A",
@@ -310,7 +299,7 @@ def calculate_volume_profile_row(symbol: str, candles: list, quote_ltp: float | 
         "currentDayVolume":round(volume_value,2) if volume_value is not None else None,
         "averageDailyVolume20Sessions":round(volume_average,2) if volume_average is not None else None,
         "volumeHistorySessions":20 if volume_average is not None else 0,
-        "volumeComparisonMethod":"full-day" if timeframe=="D" else "single 30-minute bucket",
+        "volumeComparisonMethod":"full-session vs previous 20 completed sessions",
         "atr5":round(float(a5.iloc[-1]),3) if pd.notna(a5.iloc[-1]) else None,
         "atr20":round(float(a20.iloc[-1]),3) if pd.notna(a20.iloc[-1]) else None,
         "bbwp":round(bbwp,2) if bbwp is not None else None,
