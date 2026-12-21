@@ -1187,7 +1187,7 @@ async def _run_volume_profile_scan() -> None:
         for idx,symbol in enumerate(symbols,1):
             if requests_made: await asyncio.sleep(_VOLUME_PROFILE_INTERVAL)
             try:
-                raw=await asyncio.to_thread(fyers.history,data={"symbol":f"NSE:{symbol}-EQ","resolution":scan_timeframe,"date_format":"1","range_from":start_day.isoformat(),"range_to":end_day.isoformat(),"cont_flag":"1"})
+                raw=await asyncio.to_thread(_request_fyers_history,fyers,data={"symbol":f"NSE:{symbol}-EQ","resolution":scan_timeframe,"date_format":"1","range_from":start_day.isoformat(),"range_to":end_day.isoformat(),"cont_flag":"1"})
                 requests_made+=1
                 if not isinstance(raw,dict) or raw.get("s")!="ok":
                     raise RuntimeError(str(raw.get("message","FYERS history request failed")) if isinstance(raw,dict) else "Invalid FYERS response")
