@@ -1163,17 +1163,25 @@ async def _run_volume_profile_scan(filters: dict) -> None:
         up, down, errors = [], [], []
         quote_map, requests_made = {}, 0
         if market_open:
-            for offset in range(0,len(symbols),50):
+            use_quotes_v2 = callable(getattr(fyers,"quotes_v2",None))
+            batch_size = 1000 if use_quotes_v2 else 50
+            for offset in range(0,len(symbols),batch_size):
                 if requests_made: await asyncio.sleep(_VOLUME_PROFILE_INTERVAL)
-                names=[f"NSE:{s}-EQ" for s in symbols[offset:offset+50]]
-                q=await asyncio.to_thread(fyers.quotes,data={"symbols":",".join(names)})
-                requests_made+=1
-                if isinstance(q,dict) and q.get("s")=="ok":
-                    for item in q.get("d",[]):
-                        try:
-                            lp=float(item.get("v",{}).get("lp"))
-                            if lp>0: quote_map[str(item.get("n","")).removesuffix("-EQ").split(":")[-1]]=lp
-                        except (TypeError,ValueError,AttributeError): pass
+                names=[f"NSE:{s}-EQ" for s in symbols[offset:offset+batch_size]]
+                try:
+                    if use_quotes_v2:
+                        q=await asyncio.to_thread(fyers.quotes_v2,data={"symbols":names})
+                    else:
+                        q=await asyncio.to_thread(fyers.quotes,data={"symbols":",".join(names)})
+                    requests_made+=1
+                    if isinstance(q,dict) and q.get("s")=="ok":
+                        for item in q.get("d",[]):
+                            try:
+                                lp=float(item.get("v",{}).get("lp"))
+                                if lp>0: quote_map[str(item.get("n","")).removesuffix("-EQ").split(":")[-1]]=lp
+                            except (TypeError,ValueError,AttributeError): pass
+                except Exception as quote_error:
+                    errors.append({"symbol":"QUOTE_BATCH","message":str(quote_error)[:220]})
         for idx,symbol in enumerate(symbols,1):
             try:
                 if requests_made: await asyncio.sleep(_VOLUME_PROFILE_INTERVAL)
