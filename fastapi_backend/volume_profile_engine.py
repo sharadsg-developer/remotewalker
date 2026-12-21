@@ -229,9 +229,9 @@ def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=N
         "DOWNSIDE: Previous Day VAL breakdown, EMA20 below EMA50, and latest-candle downside range expansion passed. "
         f"ATR expansion diagnostic: {'PASS' if atr_ok else 'FAIL/NOT CONFIRMED'}; "
         f"Supertrend diagnostic: {'RED' if st is False else 'GREEN' if st is True else 'N/A'}; "
-        (f"Current-day volume: {current_day_volume:.0f}; previous-20-session average: {average_volume_20d:.0f} (PASS)."
-         if timeframe == "D" else
-         f"Cumulative volume through {volume_comparison_time}: {volume_comparison_value:.0f}; same-time 20-session average: {volume_comparison_average:.0f} (PASS).")
+        + (f"Current-day volume: {current_day_volume:.0f}; previous-20-session average: {average_volume_20d:.0f} (PASS)."
+           if timeframe == "D" else
+           f"Cumulative volume through {volume_comparison_time}: {volume_comparison_value:.0f}; same-time 20-session average: {volume_comparison_average:.0f} (PASS).")
         if sell else
         "STRICT: all original upside conditions passed."
     )
