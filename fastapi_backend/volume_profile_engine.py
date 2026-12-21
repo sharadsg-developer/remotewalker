@@ -122,7 +122,8 @@ def calculate_volume_profile_diagnostics(symbol: str,candles:list,quote_ltp:floa
 
 def calculate_volume_profile_row(symbol: str, candles: list, quote_ltp: float | None = None,
                                 market_open: bool = False, timeframe: str = "5",
-                                filters: dict | None = None, rsi_candles: list | None = None) -> dict | None:
+                                filters: dict | None = None, rsi_candles: list | None = None,
+                                profile_candles: list | None = None) -> dict | None:
     """Return a row only when every selected filter for its direction passes."""
     bars = _frame(candles)
     if bars.empty:
@@ -144,25 +145,31 @@ def calculate_volume_profile_row(symbol: str, candles: list, quote_ltp: float | 
     if not up_keys and not down_keys:
         return None
 
-    dates = sorted(bars.dt.dt.date.unique())
-    current_day = dates[-1]
-    prior = bars[bars.dt.dt.date < current_day]
-    prev_day = max(prior.dt.dt.date) if not prior.empty else None
-    pd_df = prior[prior.dt.dt.date == prev_day] if prev_day is not None else bars.iloc[0:0]
-    week_start = current_day - pd.Timedelta(days=current_day.weekday())
-    week = bars[bars.dt.dt.date < week_start]
+    # Build all three volume profiles from dedicated 5-minute FYERS candles.
+    # Screening indicators continue to use the selected daily/30-minute bars.
+    profile_bars = _frame(profile_candles) if profile_candles is not None else bars.copy()
+    if profile_bars.empty:
+        return None
+    profile_dates = sorted(profile_bars.dt.dt.date.unique())
+    profile_current_day = profile_dates[-1]
+    profile_prior = profile_bars[profile_bars.dt.dt.date < profile_current_day]
+    prev_day = max(profile_prior.dt.dt.date) if not profile_prior.empty else None
+    pd_df = profile_prior[profile_prior.dt.dt.date == prev_day] if prev_day is not None else profile_bars.iloc[0:0]
+    week_start = profile_current_day - pd.Timedelta(days=profile_current_day.weekday())
+    week = profile_bars[profile_bars.dt.dt.date < week_start]
     if week.empty:
         pw_df = week
     else:
         week_end = max(week.dt.dt.date)
         pw_df = week[week.dt.dt.date >= week_end - pd.Timedelta(days=week_end.weekday())]
-    month = bars[bars.dt.dt.date < current_day.replace(day=1)]
+    month = profile_bars[profile_bars.dt.dt.date < profile_current_day.replace(day=1)]
     if month.empty:
         pm_df = month
     else:
         month_key = max((x.year, x.month) for x in month.dt.dt.date)
         pm_df = month[month.dt.dt.date.map(lambda x: (x.year, x.month) == month_key)]
     pday, pweek, pmonth = map(_profile, (pd_df, pw_df, pm_df))
+    current_day = dates[-1]
     day_ok = pday["vah"] is not None and pday["val"] is not None
     week_ok = pweek["vah"] is not None and pweek["val"] is not None
     month_ok = pmonth["vah"] is not None and pmonth["val"] is not None
