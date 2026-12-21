@@ -1156,7 +1156,10 @@ async def _run_volume_profile_scan(filters: dict) -> None:
         fyers = get_fyers_client()
         now = datetime.now(ZoneInfo("Asia/Kolkata"))
         market_open = _is_market_open_ist()
-        end_day = now.date() if market_open else now.date() - timedelta(days=1)
+# Include today's date even after market close so FYERS can return today's
+        # completed daily candle. On weekends/holidays FYERS returns the latest
+        # available trading session within this date range.
+        end_day = now.date()
         start_day = end_day - timedelta(days=100 if market_open else 365)
         scan_tf = "30" if market_open else "D"
         needs_intraday = bool((filters.get("uptrend") or {}).get("rsi_momentum") or (filters.get("downtrend") or {}).get("rsi_momentum") or (filters.get("uptrend") or {}).get("session_vwap") or (filters.get("downtrend") or {}).get("session_vwap"))
