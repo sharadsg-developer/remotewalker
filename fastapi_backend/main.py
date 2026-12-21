@@ -1198,7 +1198,17 @@ async def _run_volume_profile_scan() -> None:
                 diagnostics.append(diagnostic)
                 row=calculate_volume_profile_row(symbol,candles,quote_ltp=live_price,market_open=market_open,timeframe=scan_timeframe)
                 if row:
-                    (up if row["trend"]=="UPTREND" else down).append(row)
+                    # Classify only explicit engine directions. Never default an
+                    # unknown/missing trend to Downtrend or infer it from BUY/SELL.
+                    trend=str(row.get("trend","")).upper()
+                    if trend=="UPTREND":
+                        row["direction"]="Uptrend"
+                        up.append(row)
+                    elif trend=="DOWNTREND":
+                        row["direction"]="Downtrend"
+                        down.append(row)
+                    else:
+                        diagnostics.append({"symbol":symbol,"classification":"INVALID","dataError":f"Unexpected Volume Profile trend value: {trend or 'missing'}"})
             except Exception as exc:
                 requests_made+=0
                 diagnostics.append({"symbol":symbol,"priceBelowPreviousDayVAL":"FAIL","bearishSupertrend":"FAIL","ema20BelowEma50":"FAIL","atrDataAvailable":"NO","volumeProfilesAvailable":"NO","atr5AboveAtr20":"FAIL","downsideRangeExpansion":"FAIL","rangeExpansionProfiles":[],"dataError":str(exc)[:220]})
