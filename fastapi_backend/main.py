@@ -1143,104 +1143,82 @@ def _is_market_open_ist() -> bool:
     now=datetime.now(ZoneInfo("Asia/Kolkata"))
     return now.weekday()<5 and (now.hour,now.minute)>=(9,15) and (now.hour,now.minute)<(15,30)
 
-async def _run_volume_profile_scan() -> None:
-    state=_VOLUME_PROFILE_SCAN
+async def _run_volume_profile_scan(filters: dict) -> None:
+    state = _VOLUME_PROFILE_SCAN
     try:
-        symbols=await asyncio.to_thread(_fetch_nifty500_symbols)
-        symbols=symbols[:500]
-        state.update({"total":len(symbols),"message":f"Preparing FYERS history for {len(symbols)} official Nifty 500 constituents."})
-        fyers=get_fyers_client()
-        today_ist=datetime.now(ZoneInfo("Asia/Kolkata")).date()
-        market_open=_is_market_open_ist()
-        end_day=today_ist if market_open else today_ist-timedelta(days=1)
-        # Intraday history uses a 100-day window; daily history uses one year.
-        start_day=end_day-timedelta(days=100 if market_open else 365)
-        up=[]; down=[]; diagnostics=[]; errors=[]; requests_made=0
-        market_open=_is_market_open_ist()
-        scan_timeframe="30" if market_open else "D"
-        # Intraday 30-minute candles while NSE is open; daily candles after close,
-        # on weekends and exchange holidays. Use the appropriate FYERS history interval.
+        symbols = (await asyncio.to_thread(_fetch_nifty500_symbols))[:500]
+        state.update({"total":len(symbols),"activeFilters":filters})
+        fyers = get_fyers_client()
+        now = datetime.now(ZoneInfo("Asia/Kolkata"))
+        market_open = _is_market_open_ist()
+        end_day = now.date() if market_open else now.date() - timedelta(days=1)
+        start_day = end_day - timedelta(days=100 if market_open else 365)
+        scan_tf = "30" if market_open else "D"
+        needs_rsi = bool((filters.get("uptrend") or {}).get("rsi_momentum") or (filters.get("downtrend") or {}).get("rsi_momentum"))
+        up, down, errors = [], [], []
+        quote_map, requests_made = {}, 0
         if market_open:
-            start_day=end_day-timedelta(days=100)
-        else:
-            start_day=end_day-timedelta(days=365)
-        quote_map={}
-        if market_open:
-            quote_batch_size=1000 if callable(getattr(fyers,"quotes_v2",None)) else 50
-            for qstart in range(0,len(symbols),quote_batch_size):
-                qsymbols=[f"NSE:{s}-EQ" for s in symbols[qstart:qstart+quote_batch_size]]
-                try:
-                    if callable(getattr(fyers,"quotes_v2",None)):
-                        q=await asyncio.to_thread(fyers.quotes_v2,data={"symbols":qsymbols})
-                    else:
-                        q=await asyncio.to_thread(fyers.quotes,data={"symbols":",".join(qsymbols)})
-                    requests_made+=1
-                    if isinstance(q,dict) and q.get("s")=="ok":
-                        for item in q.get("d",[]):
-                            if isinstance(item,dict) and item.get("s")=="ok":
-                                try:
-                                    lp=float(item.get("v",{}).get("lp"))
-                                    if lp>0: quote_map[str(item.get("n","")).removesuffix("-EQ").split(":")[-1]]=lp
-                                except (TypeError,ValueError): pass
-                except Exception as exc:
-                    errors.append({"symbol":"QUOTE_BATCH","message":str(exc)[:200]})
+            for offset in range(0,len(symbols),50):
+                if requests_made: await asyncio.sleep(_VOLUME_PROFILE_INTERVAL)
+                names=[f"NSE:{s}-EQ" for s in symbols[offset:offset+50]]
+                q=await asyncio.to_thread(fyers.quotes,data={"symbols":",".join(names)})
+                requests_made+=1
+                if isinstance(q,dict) and q.get("s")=="ok":
+                    for item in q.get("d",[]):
+                        try:
+                            lp=float(item.get("v",{}).get("lp"))
+                            if lp>0: quote_map[str(item.get("n","")).removesuffix("-EQ").split(":")[-1]]=lp
+                        except (TypeError,ValueError,AttributeError): pass
         for idx,symbol in enumerate(symbols,1):
-            if requests_made: await asyncio.sleep(_VOLUME_PROFILE_INTERVAL)
             try:
-                raw=await asyncio.to_thread(_request_fyers_history,fyers,data={"symbol":f"NSE:{symbol}-EQ","resolution":scan_timeframe,"date_format":"1","range_from":start_day.isoformat(),"range_to":end_day.isoformat(),"cont_flag":"1"})
+                if requests_made: await asyncio.sleep(_VOLUME_PROFILE_INTERVAL)
+                raw=await asyncio.to_thread(_request_fyers_history,fyers,data={"symbol":f"NSE:{symbol}-EQ","resolution":scan_tf,"date_format":"1","range_from":start_day.isoformat(),"range_to":end_day.isoformat(),"cont_flag":"1"})
                 requests_made+=1
                 if not isinstance(raw,dict) or raw.get("s")!="ok":
-                    raise RuntimeError(str(raw.get("message","FYERS history request failed")) if isinstance(raw,dict) else "Invalid FYERS response")
+                    raise RuntimeError(raw.get("message","FYERS history request failed") if isinstance(raw,dict) else "Invalid FYERS response")
                 live_price=quote_map.get(symbol)
-                if market_open and live_price is None: raise RuntimeError("Live FYERS quote unavailable; excluded instead of using stale candle close.")
+                if market_open and live_price is None: raise RuntimeError("Live FYERS quote unavailable; excluded rather than using stale close.")
                 candles=raw.get("candles",[])
-                diagnostic=calculate_volume_profile_diagnostics(symbol,candles,quote_ltp=live_price,market_open=market_open,timeframe=scan_timeframe)
-                diagnostics.append(diagnostic)
-                row=calculate_volume_profile_row(symbol,candles,quote_ltp=live_price,market_open=market_open,timeframe=scan_timeframe)
+                rsi_candles=None
+                if needs_rsi and not market_open:
+                    await asyncio.sleep(_VOLUME_PROFILE_INTERVAL)
+                    rr=await asyncio.to_thread(_request_fyers_history,fyers,data={"symbol":f"NSE:{symbol}-EQ","resolution":"30","date_format":"1","range_from":(end_day-timedelta(days=100)).isoformat(),"range_to":end_day.isoformat(),"cont_flag":"1"})
+                    requests_made+=1
+                    if not isinstance(rr,dict) or rr.get("s")!="ok":
+                        raise RuntimeError("FYERS 30-minute history unavailable; RSI Momentum not evaluated.")
+                    rsi_candles=rr.get("candles",[])
+                row=calculate_volume_profile_row(symbol,candles,quote_ltp=live_price,market_open=market_open,timeframe=scan_tf,filters=filters,rsi_candles=rsi_candles)
                 if row:
-                    # Classify only explicit engine directions. Never default an
-                    # unknown/missing trend to Downtrend or infer it from BUY/SELL.
-                    trend=str(row.get("trend","")).upper()
-                    if trend=="UPTREND":
-                        row["direction"]="Uptrend"
-                        up.append(row)
-                    elif trend=="DOWNTREND":
-                        row["direction"]="Downtrend"
-                        down.append(row)
-                    else:
-                        diagnostics.append({"symbol":symbol,"classification":"INVALID","dataError":f"Unexpected Volume Profile trend value: {trend or 'missing'}"})
+                    (up if row["trend"]=="UPTREND" else down).append(row)
             except Exception as exc:
-                requests_made+=0
-                diagnostics.append({"symbol":symbol,"priceBelowPreviousDayVAL":"FAIL","bearishSupertrend":"FAIL","ema20BelowEma50":"FAIL","atrDataAvailable":"NO","volumeProfilesAvailable":"NO","atr5AboveAtr20":"FAIL","downsideRangeExpansion":"FAIL","rangeExpansionProfiles":[],"dataError":str(exc)[:220]})
                 errors.append({"symbol":symbol,"message":str(exc)[:220]})
-            atr_pass_count=sum(1 for d in diagnostics if d.get("atr5AboveAtr20")=="PASS")
-            range_pass_count=sum(1 for d in diagnostics if d.get("downsideRangeExpansion")=="PASS")
-            both_pass_count=sum(1 for d in diagnostics if d.get("atr5AboveAtr20")=="PASS" and d.get("downsideRangeExpansion")=="PASS")
-            state.update({"scanned":idx,"progress":round(idx/max(len(symbols),1)*100,1),"matched":len(up)+len(down),"failed":len(errors),"uptrend":up,"downtrend":down,"scan_diagnostics":diagnostics,"atr5_above_atr20_pass_count":atr_pass_count,"downside_range_expansion_pass_count":range_pass_count,"both_new_checks_pass_count":both_pass_count,"errors":errors[-50:],"message":f"Processed {idx}/{len(symbols)} stocks · {len(up)} uptrend · {len(down)} downtrend · {both_pass_count} pass both new checks. FYERS request pacing: {_VOLUME_PROFILE_INTERVAL:.1f}s."})
+            state.update({"scanned":idx,"progress":round(idx/max(len(symbols),1)*100,1),"matched":len(up)+len(down),"failed":len(errors),"uptrend":up,"downtrend":down,"errors":errors[-50:],"message":f"Processed {idx}/{len(symbols)} · {len(up)} uptrend · {len(down)} downtrend · FYERS pacing ≥ {_VOLUME_PROFILE_INTERVAL:.1f}s."})
         up.sort(key=lambda x:x["symbol"]); down.sort(key=lambda x:x["symbol"])
-        atr_pass_count=sum(1 for d in diagnostics if d.get("atr5AboveAtr20")=="PASS")
-        range_pass_count=sum(1 for d in diagnostics if d.get("downsideRangeExpansion")=="PASS")
-        both_pass_count=sum(1 for d in diagnostics if d.get("atr5AboveAtr20")=="PASS" and d.get("downsideRangeExpansion")=="PASS")
-        state.update({"status":"completed","progress":100,"scanned":len(symbols),"matched":len(up)+len(down),"failed":len(errors),"uptrend":up,"downtrend":down,"scan_diagnostics":diagnostics,"atr5_above_atr20_pass_count":atr_pass_count,"downside_range_expansion_pass_count":range_pass_count,"both_new_checks_pass_count":both_pass_count,"errors":errors[-50:],"completed_at":datetime.utcnow().isoformat(),"message":f"Scan completed: {len(up)} uptrend, {len(down)} downtrend; {atr_pass_count} ATR5>ATR20, {range_pass_count} downside range expansion, {both_pass_count} pass both new checks."})
+        state.update({"status":"completed","progress":100,"scanned":len(symbols),"matched":len(up)+len(down),"failed":len(errors),"uptrend":up,"downtrend":down,"errors":errors[-50:],"completed_at":datetime.utcnow().isoformat(),"message":f"Scan completed: {len(up)} uptrend and {len(down)} downtrend. Selected filters use AND logic."})
     except Exception as exc:
         state.update({"status":"failed","message":str(exc),"completed_at":datetime.utcnow().isoformat()})
 
+
 @app.get("/scanner/volume-profile")
 async def get_volume_profile_scanner():
-    global _VOLUME_PROFILE_TASK
-    if _VOLUME_PROFILE_SCAN["status"] in {"idle","failed"}:
-        _VOLUME_PROFILE_SCAN.update({"status":"running","progress":0,"scanned":0,"matched":0,"failed":0,"uptrend":[],"downtrend":[],"scan_diagnostics":[],"atr5_above_atr20_pass_count":0,"downside_range_expansion_pass_count":0,"both_new_checks_pass_count":0,"errors":[],"message":"Starting Volume Profile scanner."})
-        _VOLUME_PROFILE_TASK=asyncio.create_task(_run_volume_profile_scan())
-    return {"scanner":"Volume Profile","status":_VOLUME_PROFILE_SCAN["status"],"progressPct":_VOLUME_PROFILE_SCAN["progress"],"scanned":_VOLUME_PROFILE_SCAN["scanned"],"total":_VOLUME_PROFILE_SCAN["total"],"matched":_VOLUME_PROFILE_SCAN["matched"],"failed":_VOLUME_PROFILE_SCAN["failed"],"uptrend":_VOLUME_PROFILE_SCAN["uptrend"],"downtrend":_VOLUME_PROFILE_SCAN["downtrend"],"scanDiagnostics":_VOLUME_PROFILE_SCAN.get("scan_diagnostics",[]),"atr5AboveAtr20PassCount":_VOLUME_PROFILE_SCAN.get("atr5_above_atr20_pass_count",0),"downsideRangeExpansionPassCount":_VOLUME_PROFILE_SCAN.get("downside_range_expansion_pass_count",0),"bothNewChecksPassCount":_VOLUME_PROFILE_SCAN.get("both_new_checks_pass_count",0),"errors":_VOLUME_PROFILE_SCAN["errors"],"message":_VOLUME_PROFILE_SCAN["message"],"requestIntervalSeconds":_VOLUME_PROFILE_INTERVAL,"timeframe":"30-minute" if _is_market_open_ist() else "Daily","profileMethod":"Estimated volume-at-price: candle volume is distributed uniformly across its high-low range."}
+    return {"scanner":"Volume Profile","status":_VOLUME_PROFILE_SCAN["status"],"progressPct":_VOLUME_PROFILE_SCAN["progress"],"scanned":_VOLUME_PROFILE_SCAN["scanned"],"total":_VOLUME_PROFILE_SCAN["total"],"matched":_VOLUME_PROFILE_SCAN["matched"],"failed":_VOLUME_PROFILE_SCAN["failed"],"uptrend":_VOLUME_PROFILE_SCAN["uptrend"],"downtrend":_VOLUME_PROFILE_SCAN["downtrend"],"activeFilters":_VOLUME_PROFILE_SCAN.get("activeFilters",{"uptrend":{},"downtrend":{}}),"errors":_VOLUME_PROFILE_SCAN["errors"],"message":_VOLUME_PROFILE_SCAN["message"],"requestIntervalSeconds":_VOLUME_PROFILE_INTERVAL,"timeframe":"30-minute" if _is_market_open_ist() else "Daily","profileMethod":"Estimated volume-at-price: candle volume is distributed uniformly across OHLCV candle high-low ranges."}
+
 
 @app.post("/scanner/volume-profile/start")
-async def restart_volume_profile_scanner():
+async def restart_volume_profile_scanner(payload: VolumeProfileFilters):
     global _VOLUME_PROFILE_TASK
     if _VOLUME_PROFILE_TASK and not _VOLUME_PROFILE_TASK.done():
-        return {"status":"running","message":"Volume Profile scan is already running."}
-    _VOLUME_PROFILE_SCAN.update({"status":"running","progress":0,"scanned":0,"matched":0,"failed":0,"uptrend":[],"downtrend":[],"scan_diagnostics":[],"atr5_above_atr20_pass_count":0,"downside_range_expansion_pass_count":0,"both_new_checks_pass_count":0,"errors":[],"message":"Restarting Volume Profile scanner."})
-    _VOLUME_PROFILE_TASK=asyncio.create_task(_run_volume_profile_scan())
-    return {"status":"running","message":"Volume Profile scan started."}
+        raise HTTPException(status_code=409,detail="Volume Profile scan is already running.")
+    allowed_up={"previous_day_vah","all_three_vahs","atr_expansion","candle_range_expansion","value_area_range_expansion","rsi_momentum","supertrend","volume","session_vwap","ema_trend"}
+    allowed_down={"previous_day_val","all_three_vals","atr_expansion","candle_range_expansion","value_area_range_expansion","rsi_momentum","supertrend","volume","session_vwap","ema_trend"}
+    invalid=(set(payload.uptrend)-allowed_up)|(set(payload.downtrend)-allowed_down)
+    if invalid: raise HTTPException(status_code=422,detail=f"Unknown filter keys: {sorted(invalid)}")
+    filters={"uptrend":payload.uptrend,"downtrend":payload.downtrend}
+    if not any(payload.uptrend.values()) and not any(payload.downtrend.values()):
+        raise HTTPException(status_code=422,detail="Select at least one Uptrend or Downtrend condition before scanning.")
+    _VOLUME_PROFILE_SCAN.update({"status":"running","progress":0,"scanned":0,"total":500,"matched":0,"failed":0,"uptrend":[],"downtrend":[],"errors":[],"activeFilters":filters,"message":"Starting scan with selected filters."})
+    _VOLUME_PROFILE_TASK=asyncio.create_task(_run_volume_profile_scan(filters))
+    return {"status":"running","activeFilters":filters,"message":"Volume Profile scan started."}
 
 
 def _map_order_type(order_type: str) -> int:
