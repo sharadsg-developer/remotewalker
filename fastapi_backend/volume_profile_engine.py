@@ -246,7 +246,7 @@ def calculate_volume_profile_row(symbol: str,candles:list,quote_ltp:float|None=N
     bbwp=float(pct.iloc[-1]) if pd.notna(pct.iloc[-1]) else None
     e12=bars.volume.ewm(span=12,adjust=False).mean(); e26=bars.volume.ewm(span=26,adjust=False).mean()
     pvo=float(((e12-e26)/e26.replace(0,np.nan)*100).iloc[-1])
-    return {"symbol":symbol,"signal":"BUY" if buy else "SELL","trend":"UPTREND" if buy else "DOWNTREND",
+    return {"symbol":symbol,"signal":"BUY" if buy else "SELL","trend":"UPTREND" if buy else "DOWNTREND","direction":"Uptrend" if buy else "Downtrend",
       "price":round(price,2),"hourDelta":hour_delta,"previousDay":pday,"previousWeek":pweek,"previousMonth":pmonth,
       "breaksThrough":(f"{larger} VP range after Previous Day VAH breakout" if buy else "Previous Day VAL breakdown; weekly/monthly range filter not applied"),
       "sessionVwap":round(vwap,2) if vwap is not None else None,"supertrend":"GREEN" if st is True else "RED" if st is False else "N/A",
