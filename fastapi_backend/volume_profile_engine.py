@@ -167,6 +167,17 @@ def calculate_volume_profile_row(symbol: str, candles: list, quote_ltp: float | 
     week_ok = pweek["vah"] is not None and pweek["val"] is not None
     month_ok = pmonth["vah"] is not None and pmonth["val"] is not None
 
+    # Record the exact completed sessions used to build each profile. These
+    # dates make TradingView comparisons auditable, including weekends/holidays.
+    previous_day_profile_date = prev_day.isoformat() if prev_day is not None else None
+    previous_week_profile_start = min(pw_df.dt.dt.date).isoformat() if not pw_df.empty else None
+    previous_week_profile_end = max(pw_df.dt.dt.date).isoformat() if not pw_df.empty else None
+    previous_month_profile_start = min(pm_df.dt.dt.date).isoformat() if not pm_df.empty else None
+    previous_month_profile_end = max(pm_df.dt.dt.date).isoformat() if not pm_df.empty else None
+    reference_session_date = current_day.isoformat()
+
+    # Off-market price is the close of the latest completed FYERS daily candle.
+    # Live price is the current FYERS quote; profiles use completed historical sessions.
     price = float(quote_ltp if market_open and quote_ltp is not None and quote_ltp > 0 else bars.close.iloc[-1])
     previous_close = float(bars.close.iloc[-2])
     prev_day_up = bool(day_ok and previous_close <= pday["vah"] and price > pday["vah"])
@@ -274,6 +285,13 @@ def calculate_volume_profile_row(symbol: str, candles: list, quote_ltp: float | 
         "direction":"Uptrend" if up else "Downtrend","price":round(price,2),
         "hourDelta":round(price-float(bars.close.iloc[-3]),2) if timeframe!="D" and len(bars)>=3 else None,
         "previousDay":pday,"previousWeek":pweek,"previousMonth":pmonth,
+        "referenceSessionDate":reference_session_date,
+        "previousDayProfileDate":previous_day_profile_date,
+        "previousWeekProfileStartDate":previous_week_profile_start,
+        "previousWeekProfileEndDate":previous_week_profile_end,
+        "previousMonthProfileStartDate":previous_month_profile_start,
+        "previousMonthProfileEndDate":previous_month_profile_end,
+        "priceSource":"Live FYERS LTP" if market_open else "Last completed daily candle close",
         "breaksThrough":"Selected VAH conditions passed" if up else "Selected VAL conditions passed",
         "sessionVwap":round(vwap,2) if vwap is not None else None,
         "supertrend":"GREEN" if st is True else "RED" if st is False else "N/A",
