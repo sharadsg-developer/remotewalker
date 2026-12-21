@@ -21,30 +21,49 @@ def _frame(candles: list) -> pd.DataFrame:
     if not rows: return pd.DataFrame()
     return pd.DataFrame(rows,columns=["dt","open","high","low","close","volume"]).sort_values("dt").drop_duplicates("dt").reset_index(drop=True)
 
-def _profile(df: pd.DataFrame) -> dict:
+def _profile(df: pd.DataFrame, bins: int = 100, percentage: float = 70.0) -> dict:
+    """Match the supplied Pine Script's 100-bin, overlap-weighted 70% profile."""
     if df.empty: return {"poc":None,"vah":None,"val":None}
     lo=float(df.low.min()); hi=float(df.high.max())
     if hi<=lo: return {"poc":round(lo,2),"vah":round(hi,2),"val":round(lo,2)}
-    # Distribute each candle's volume uniformly across its high-low price interval.
-    bins=max(24,min(120,int(np.sqrt(len(df))*3)))
-    edges=np.linspace(lo,hi,bins+1); hist=np.zeros(bins,dtype=float)
+    step=(hi-lo)/bins
+    edges=lo+np.arange(bins+1,dtype=float)*step
+    hist=np.zeros(bins,dtype=float)
+    # Match Pine: allocate candle volume in proportion to each bin's overlap
+    # with the candle's high-low range, rather than equally across touched bins.
     for r in df.itertuples():
-        a=max(0,min(bins-1,int(np.searchsorted(edges,r.low,side="right")-1)))
-        b=max(0,min(bins-1,int(np.searchsorted(edges,r.high,side="right")-1)))
-        if b<a: a,b=b,a
-        if b==a: hist[a]+=r.volume
+        candle_range=float(r.high)-float(r.low)
+        if candle_range>0:
+            first=max(0,min(bins-1,int(np.floor((float(r.low)-lo)/step))))
+            last=max(0,min(bins-1,int(np.floor((float(r.high)-lo)/step))))
+            for b in range(first,last+1):
+                bin_lo=float(edges[b]); bin_hi=float(edges[b+1])
+                overlap=max(0.0,min(float(r.high),bin_hi)-max(float(r.low),bin_lo))
+                if overlap>0:
+                    hist[b]+=float(r.volume)*overlap/candle_range
         else:
-            width=b-a+1
-            hist[a:b+1]+=float(r.volume)/width
-    if not hist.sum(): return {"poc":None,"vah":None,"val":None}
-    poc=int(np.argmax(hist)); left=right=poc; accumulated=hist[poc]; target=hist.sum()*0.70
-    while accumulated<target and (left>0 or right<bins-1):
-        lv=hist[left-1] if left>0 else -1
-        rv=hist[right+1] if right<bins-1 else -1
-        if rv>lv: right+=1; accumulated+=hist[right]
-        else: left-=1; accumulated+=hist[left]
-    return {"poc":round(float((edges[poc]+edges[poc+1])/2),2),
-            "vah":round(float(edges[right+1]),2),"val":round(float(edges[left]),2)}
+            idx=max(0,min(bins-1,int((float(r.close)-lo)/step)))
+            hist[idx]+=float(r.volume)
+    total=float(hist.sum())
+    if total<=0: return {"poc":None,"vah":None,"val":None}
+    max_vol=0.0; poc=0
+    for b,v in enumerate(hist):
+        if float(v)>max_vol:
+            max_vol=float(v); poc=b
+    target=total*percentage/100.0
+    accumulated=float(hist[poc]); upper=lower=poc
+    while accumulated<target and (upper<bins-1 or lower>0):
+        up_vol=float(hist[upper+1]) if upper<bins-1 else -1.0
+        down_vol=float(hist[lower-1]) if lower>0 else -1.0
+        if up_vol>=down_vol and upper<bins-1:
+            upper+=1; accumulated+=float(hist[upper])
+        elif lower>0:
+            lower-=1; accumulated+=float(hist[lower])
+        else:
+            break
+    return {"poc":round(lo+(poc+0.5)*step,2),
+            "vah":round(lo+(upper+1.0)*step,2),
+            "val":round(lo+lower*step,2)}
 
 def _atr(df: pd.DataFrame,n:int)->pd.Series:
     prev=df.close.shift(1)
@@ -151,12 +170,12 @@ def calculate_volume_profile_row(symbol: str, candles: list, quote_ltp: float | 
     dates = sorted(bars.dt.dt.date.unique())
     current_day = dates[-1]
 
-    # Build all three volume profiles from dedicated 5-minute FYERS candles.
-    # Screening indicators continue to use the selected daily/30-minute bars.
+    # Reproduce the supplied Pine Script profile settings on 30-minute candles:
+    # previous session, rolling 7 calendar days, rolling 30 calendar days;
+    # fixed 100 price bins and 70% value area. Keep only completed sessions.
     profile_bars = _frame(profile_candles) if profile_candles is not None else bars.copy()
     if profile_bars.empty:
         return None
-    # Do not let an in-progress current session influence profile levels or VWAP.
     profile_bars = profile_bars[profile_bars.dt.dt.date <= current_day].reset_index(drop=True)
     profile_dates = sorted(profile_bars.dt.dt.date.unique())
     if not profile_dates or profile_dates[-1] != current_day:
@@ -165,20 +184,11 @@ def calculate_volume_profile_row(symbol: str, candles: list, quote_ltp: float | 
     profile_prior = profile_bars[profile_bars.dt.dt.date < profile_current_day]
     prev_day = max(profile_prior.dt.dt.date) if not profile_prior.empty else None
     pd_df = profile_prior[profile_prior.dt.dt.date == prev_day] if prev_day is not None else profile_bars.iloc[0:0]
-    week_start = profile_current_day - pd.Timedelta(days=profile_current_day.weekday())
-    week = profile_bars[profile_bars.dt.dt.date < week_start]
-    if week.empty:
-        pw_df = week
-    else:
-        week_end = max(week.dt.dt.date)
-        pw_df = week[week.dt.dt.date >= week_end - pd.Timedelta(days=week_end.weekday())]
-    month = profile_bars[profile_bars.dt.dt.date < profile_current_day.replace(day=1)]
-    if month.empty:
-        pm_df = month
-    else:
-        month_key = max((x.year, x.month) for x in month.dt.dt.date)
-        pm_df = month[month.dt.dt.date.map(lambda x: (x.year, x.month) == month_key)]
-    pday, pweek, pmonth = map(_profile, (pd_df, pw_df, pm_df))
+    # Anchor rolling windows to the end of the latest completed reference day.
+    reference_end = pd.Timestamp(profile_current_day) + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)
+    pw_df = profile_bars[profile_bars.dt >= reference_end - pd.Timedelta(days=7)]
+    pm_df = profile_bars[profile_bars.dt >= reference_end - pd.Timedelta(days=30)]
+    pday, pweek, pmonth = map(lambda frame: _profile(frame, 100, 70.0), (pd_df, pw_df, pm_df))
     day_ok = pday["vah"] is not None and pday["val"] is not None
     week_ok = pweek["vah"] is not None and pweek["val"] is not None
     month_ok = pmonth["vah"] is not None and pmonth["val"] is not None
