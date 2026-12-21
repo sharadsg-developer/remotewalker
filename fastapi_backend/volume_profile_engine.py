@@ -131,6 +131,10 @@ def calculate_volume_profile_row(symbol: str, candles: list, quote_ltp: float | 
     if market_open and timeframe == "30" and len(bars):
         if bars.dt.iloc[-1] + pd.Timedelta(minutes=30) > datetime.now(IST):
             bars = bars.iloc[:-1].reset_index(drop=True)
+        # Do not reuse yesterday's final bar as today's "current" bar before
+        # the first 30-minute candle has completed.
+        if bars.empty or bars.dt.iloc[-1].date() != datetime.now(IST).date():
+            return None
     if len(bars) < 55:
         return None
 
