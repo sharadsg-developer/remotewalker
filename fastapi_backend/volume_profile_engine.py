@@ -72,6 +72,9 @@ def calculate_volume_profile_diagnostics(symbol: str,candles:list,quote_ltp:floa
     df=_frame(candles)
     if df.empty:return result
     bars=df.copy()
+    if market_open:
+        today=datetime.now(IST).date()
+        bars=bars[bars.dt.dt.date<today].reset_index(drop=True)
     if len(bars)<55:return result
     dates=sorted(bars.dt.dt.date.unique())
     if len(dates)<3:return result
@@ -94,7 +97,7 @@ def calculate_volume_profile_diagnostics(symbol: str,candles:list,quote_ltp:floa
     all_profiles_ok=all(p["vah"] is not None and p["val"] is not None for p in (pday,pweek,pmonth))
     result["volumeProfilesAvailable"]="YES" if all_profiles_ok else "NO"
     if day_ok:
-        price=float(quote_ltp if market_open and quote_ltp and quote_ltp>0 else bars.close.iloc[-1])
+        price=float(bars.close.iloc[-1])
         result["priceBelowPreviousDayVAL"]="PASS" if price<pday["val"] else "FAIL"
     a5=_atr(bars,5); a20=_atr(bars,20)
     atr_ok_data=not pd.isna(a5.iloc[-1]) and not pd.isna(a20.iloc[-1])
