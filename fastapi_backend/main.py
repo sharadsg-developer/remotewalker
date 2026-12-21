@@ -1229,6 +1229,13 @@ async def restart_volume_profile_scanner(payload: VolumeProfileFilters):
     filters={"uptrend":payload.uptrend,"downtrend":payload.downtrend}
     if not any(payload.uptrend.values()) and not any(payload.downtrend.values()):
         raise HTTPException(status_code=422,detail="Select at least one Uptrend or Downtrend condition before scanning.")
+    # These pairs are mathematically incompatible: All Three VAHs requires
+    # price above monthly VAH, while Value Area Expansion requires price
+    # inside the monthly value area. The bearish pair has the inverse conflict.
+    if payload.uptrend.get("all_three_vahs") and payload.uptrend.get("value_area_range_expansion"):
+        raise HTTPException(status_code=422,detail="Uptrend: select either All Three VAHs or Value Area Expansion, not both. All Three VAHs requires price above Monthly VAH; Value Area Expansion requires price inside Monthly VA.")
+    if payload.downtrend.get("all_three_vals") and payload.downtrend.get("value_area_range_expansion"):
+        raise HTTPException(status_code=422,detail="Downtrend: select either All Three VALs or Value Area Expansion, not both. All Three VALs requires price below Monthly VAL; Value Area Expansion requires price inside Monthly VA.")
     _VOLUME_PROFILE_SCAN.update({"status":"running","progress":0,"scanned":0,"total":500,"matched":0,"failed":0,"uptrend":[],"downtrend":[],"errors":[],"activeFilters":filters,"message":"Starting scan with selected filters."})
     _VOLUME_PROFILE_TASK=asyncio.create_task(_run_volume_profile_scan(filters))
     return {"status":"running","activeFilters":filters,"message":"Volume Profile scan started."}
