@@ -146,6 +146,11 @@ def calculate_volume_profile_row(symbol: str, candles: list, quote_ltp: float | 
     if not up_keys and not down_keys:
         return None
 
+    # Latest completed session in the screening data is the common reference
+    # date for profiles and all indicators.
+    dates = sorted(bars.dt.dt.date.unique())
+    current_day = dates[-1]
+
     # Build all three volume profiles from dedicated 5-minute FYERS candles.
     # Screening indicators continue to use the selected daily/30-minute bars.
     profile_bars = _frame(profile_candles) if profile_candles is not None else bars.copy()
@@ -174,7 +179,6 @@ def calculate_volume_profile_row(symbol: str, candles: list, quote_ltp: float | 
         month_key = max((x.year, x.month) for x in month.dt.dt.date)
         pm_df = month[month.dt.dt.date.map(lambda x: (x.year, x.month) == month_key)]
     pday, pweek, pmonth = map(_profile, (pd_df, pw_df, pm_df))
-    current_day = dates[-1]
     day_ok = pday["vah"] is not None and pday["val"] is not None
     week_ok = pweek["vah"] is not None and pweek["val"] is not None
     month_ok = pmonth["vah"] is not None and pmonth["val"] is not None
