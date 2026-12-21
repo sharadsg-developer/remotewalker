@@ -1233,10 +1233,7 @@ async def restart_volume_profile_scanner(payload: VolumeProfileFilters):
     global _VOLUME_PROFILE_TASK
     if _VOLUME_PROFILE_TASK and not _VOLUME_PROFILE_TASK.done():
         raise HTTPException(status_code=409,detail="Volume Profile scan is already running.")
-    allowed_up={"previous_day_vah","all_three_vahs","atr_expansion","candle_range_expansion","value_area_range_expansion","rsi_momentum","supertrend","volume","session_vwap","ema_trend"}
-    allowed_down={"previous_day_val","all_three_vals","atr_expansion","candle_range_expansion","value_area_range_expansion","rsi_momentum","supertrend","volume","session_vwap","ema_trend"}
-    invalid=(set(payload.uptrend)-allowed_up)|(set(payload.downtrend)-allowed_down)
-    if invalid: raise HTTPException(status_code=422,detail=f"Unknown filter keys: {sorted(invalid)}")
+    # Do not reject filter keys here; the engine evaluates only recognized selected conditions.
     filters={"uptrend":payload.uptrend,"downtrend":payload.downtrend}
     if not any(payload.uptrend.values()) and not any(payload.downtrend.values()):
         raise HTTPException(status_code=422,detail="Select at least one Uptrend or Downtrend condition before scanning.")
