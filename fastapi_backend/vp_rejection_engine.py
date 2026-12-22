@@ -71,8 +71,8 @@ def analyze(symbol: str, candles: list, live_price: float | None, timeframe: str
         bars = [c for c in bars if _dt(c[0]) + timedelta(minutes=30) <= now]
     if len(bars) < 8: return [], []
     last = bars[-1]; prev = bars[-2]
-    last_dt = _dt(last[0]); current_week = last_dt.date() - timedelta(days=last_dt.weekday())
-    month_start = last_dt.date().replace(day=1)
+    last_dt = _dt(last[0]); current_week = now.date() - timedelta(days=now.weekday())
+    month_start = now.date().replace(day=1)
     week_bars = [c for c in bars if (d:=_dt(c[0]).date()) >= current_week-timedelta(days=7) and d < current_week]
     month_bars = [c for c in bars if (d:=_dt(c[0]).date()) >= (month_start.replace(day=1)-timedelta(days=1)).replace(day=1) and d < month_start]
     # If data ends in a completed historical period, levels refer to the immediately preceding completed periods.
