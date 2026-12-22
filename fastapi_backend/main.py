@@ -1265,25 +1265,32 @@ async def _run_vp_rejection_scan(kind: str) -> None:
         now = datetime.now(ZoneInfo("Asia/Kolkata"))
         end_day = now.date()
         start_day = end_day - timedelta(days=420 if kind=="daily" else 120)
-        quote_map: Dict[str,float] = {}
-        if kind=="intraday" and _is_market_open_ist():
-            for qstart in range(0,len(symbols),50):
-                names=[f"NSE:{x}-EQ" for x in symbols[qstart:qstart+50]]
-                rawq=await asyncio.to_thread(fyers.quotes,data={"symbols":",".join(names)})
-                if isinstance(rawq,dict) and rawq.get("s")=="ok":
-                    for item in rawq.get("d",[]):
-                        try:
-                            v=item.get("v",{}); quote_map[str(item.get("n","")).split(":")[-1].removesuffix("-EQ")]=float(v["lp"])
-                        except (TypeError,ValueError,KeyError): pass
-                await asyncio.sleep(_VP_REJECTION_INTERVAL)
         state.update({"total":len(symbols),"scanned":0,"progress":0,"valSupport":[],"vahResistance":[],"errors":[],"message":f"Scanning {len(symbols)} F&O stocks with {timeframe} candles."})
         val=[]; vah=[]; errors=[]
         for i,symbol in enumerate(symbols,1):
             try:
                 raw=await asyncio.to_thread(_request_fyers_history,fyers,data={"symbol":f"NSE:{symbol}-EQ","resolution":timeframe,"date_format":"1","range_from":start_day.isoformat(),"range_to":end_day.isoformat(),"cont_flag":"1"})
                 if not isinstance(raw,dict) or raw.get("s")!="ok": raise RuntimeError(str(raw.get("message","FYERS history failed")) if isinstance(raw,dict) else "Invalid FYERS history response")
-                live=quote_map.get(symbol) if kind=="intraday" and _is_market_open_ist() else None
-                if kind=="intraday" and _is_market_open_ist() and live is None: raise RuntimeError("Live FYERS quote unavailable; no stale-price substitution.")
+                live = None
+                if kind == "intraday":
+                    # Pace every FYERS request and fetch this symbol's live quote
+                    # immediately after its history response, never from a stale
+                    # batch collected at the beginning of a long scan.
+                    await asyncio.sleep(_VP_REJECTION_INTERVAL)
+                    quote_raw = await asyncio.to_thread(
+                        fyers.quotes, data={"symbols": f"NSE:{symbol}-EQ"}
+                    )
+                    if isinstance(quote_raw, dict) and quote_raw.get("s") == "ok":
+                        for item in quote_raw.get("d", []):
+                            if str(item.get("n", "")).split(":")[-1] == f"{symbol}-EQ":
+                                try:
+                                    candidate = float(item.get("v", {}).get("lp"))
+                                    if math.isfinite(candidate) and candidate > 0:
+                                        live = candidate
+                                except (TypeError, ValueError):
+                                    pass
+                    if live is None:
+                        raise RuntimeError("Fresh live FYERS quote unavailable; row excluded without substituting a candle close.")
                 a,b=_analyze_vp_rejections(symbol,raw.get("candles",[]),live,timeframe)
                 val.extend(a); vah.extend(b)
             except Exception as exc:
