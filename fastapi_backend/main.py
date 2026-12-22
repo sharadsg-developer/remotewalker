@@ -1233,6 +1233,120 @@ async def restart_volume_profile_scanner():
     return {"status":"running","message":"Volume Profile scan started."}
 
 
+
+# Independent rejection scanners. Existing Volume Profile scanner above is intentionally untouched.
+from fastapi_backend.vp_rejection_engine import analyze as _analyze_vp_rejections
+
+_DAILY_VP = {"status":"idle","progress":0,"scanned":0,"total":0,"matched":0,"failed":0,"valSupport":[],"vahResistance":[],"errors":[],"message":"Run the Daily VP Scanner manually."}
+_INTRADAY_VP = {"status":"idle","progress":0,"scanned":0,"total":0,"matched":0,"failed":0,"valSupport":[],"vahResistance":[],"errors":[],"autoEnabled":False,"message":"Intraday VP Scanner is idle."}
+_DAILY_VP_TASK: Optional[asyncio.Task] = None
+_INTRADAY_VP_TASK: Optional[asyncio.Task] = None
+_INTRADAY_VP_AUTO_TASK: Optional[asyncio.Task] = None
+_VP_REJECTION_INTERVAL = max(3.1, float(os.getenv("FYERS_VP_REJECTION_REQUEST_INTERVAL_SECONDS","3.1")))
+
+def _vp_stock_universe() -> List[str]:
+    master = _load_fyers_fo_symbol_master("NSE")
+    excluded = {"NIFTY","BANKNIFTY","FINNIFTY","MIDCPNIFTY","NIFTYNXT50"}
+    found = set()
+    pattern = re.compile(r"^([A-Z0-9&-]+?)(?=\\d{2}[A-Z]{3})")
+    for ticker in master:
+        raw = str(ticker).split(":",1)[-1].upper()
+        match = pattern.search(raw)
+        if match and match.group(1) not in excluded:
+            found.add(match.group(1).strip("-"))
+    return sorted(x for x in found if x)
+
+async def _run_vp_rejection_scan(kind: str) -> None:
+    state = _DAILY_VP if kind=="daily" else _INTRADAY_VP
+    timeframe = "D" if kind=="daily" else "30"
+    try:
+        symbols = await asyncio.to_thread(_vp_stock_universe)
+        fyers = get_fyers_client()
+        now = datetime.now(ZoneInfo("Asia/Kolkata"))
+        end_day = now.date()
+        start_day = end_day - timedelta(days=420 if kind=="daily" else 120)
+        quote_map: Dict[str,float] = {}
+        if kind=="intraday" and _is_market_open_ist():
+            for qstart in range(0,len(symbols),50):
+                names=[f"NSE:{x}-EQ" for x in symbols[qstart:qstart+50]]
+                rawq=await asyncio.to_thread(fyers.quotes,data={"symbols":",".join(names)})
+                if isinstance(rawq,dict) and rawq.get("s")=="ok":
+                    for item in rawq.get("d",[]):
+                        try:
+                            v=item.get("v",{}); quote_map[str(item.get("n","")).split(":")[-1].removesuffix("-EQ")]=float(v["lp"])
+                        except (TypeError,ValueError,KeyError): pass
+                await asyncio.sleep(_VP_REJECTION_INTERVAL)
+        state.update({"total":len(symbols),"scanned":0,"progress":0,"valSupport":[],"vahResistance":[],"errors":[],"message":f"Scanning {len(symbols)} F&O stocks with {timeframe} candles."})
+        val=[]; vah=[]; errors=[]
+        for i,symbol in enumerate(symbols,1):
+            try:
+                raw=await asyncio.to_thread(_request_fyers_history,fyers,data={"symbol":f"NSE:{symbol}-EQ","resolution":timeframe,"date_format":"1","range_from":start_day.isoformat(),"range_to":end_day.isoformat(),"cont_flag":"1"})
+                if not isinstance(raw,dict) or raw.get("s")!="ok": raise RuntimeError(str(raw.get("message","FYERS history failed")) if isinstance(raw,dict) else "Invalid FYERS history response")
+                live=quote_map.get(symbol) if kind=="intraday" and _is_market_open_ist() else None
+                if kind=="intraday" and _is_market_open_ist() and live is None: raise RuntimeError("Live FYERS quote unavailable; no stale-price substitution.")
+                a,b=_analyze_vp_rejections(symbol,raw.get("candles",[]),live,timeframe)
+                val.extend(a); vah.extend(b)
+            except Exception as exc:
+                errors.append({"symbol":symbol,"message":str(exc)[:220]})
+            state.update({"scanned":i,"progress":round(i/max(1,len(symbols))*100,1),"valSupport":val,"vahResistance":vah,"matched":len(val)+len(vah),"failed":len(errors),"errors":errors[-40:],"message":f"Processed {i}/{len(symbols)} stocks · {len(val)} VAL support · {len(vah)} VAH resistance."})
+            if i < len(symbols): await asyncio.sleep(_VP_REJECTION_INTERVAL)
+        state.update({"status":"completed","progress":100,"scanned":len(symbols),"matched":len(val)+len(vah),"failed":len(errors),"valSupport":val,"vahResistance":vah,"errors":errors[-40:],"completedAt":datetime.now(ZoneInfo("Asia/Kolkata")).isoformat(),"message":f"Completed: {len(val)} VAL support and {len(vah)} VAH resistance matches."})
+    except Exception as exc:
+        state.update({"status":"failed","message":str(exc)[:500]})
+
+def _vp_payload(state: Dict[str,Any], name: str) -> Dict[str,Any]:
+    return {"scanner":name,**state,"requestIntervalSeconds":_VP_REJECTION_INTERVAL}
+
+@app.get("/scanner/daily-vp")
+async def get_daily_vp_scanner():
+    return _vp_payload(_DAILY_VP,"Daily VP Scanner")
+
+@app.post("/scanner/daily-vp/run")
+async def run_daily_vp_scanner():
+    global _DAILY_VP_TASK
+    if _DAILY_VP_TASK and not _DAILY_VP_TASK.done():
+        return _vp_payload(_DAILY_VP,"Daily VP Scanner")
+    _DAILY_VP.update({"status":"running","progress":0,"scanned":0,"matched":0,"failed":0,"valSupport":[],"vahResistance":[],"errors":[],"message":"Starting manual daily scan."})
+    _DAILY_VP_TASK=asyncio.create_task(_run_vp_rejection_scan("daily"))
+    return _vp_payload(_DAILY_VP,"Daily VP Scanner")
+
+@app.get("/scanner/intraday-vp")
+async def get_intraday_vp_scanner():
+    return _vp_payload(_INTRADAY_VP,"Intraday VP Scanner")
+
+@app.post("/scanner/intraday-vp/run")
+async def run_intraday_vp_scanner():
+    global _INTRADAY_VP_TASK
+    if _INTRADAY_VP_TASK and not _INTRADAY_VP_TASK.done():
+        return _vp_payload(_INTRADAY_VP,"Intraday VP Scanner")
+    _INTRADAY_VP.update({"status":"running","progress":0,"scanned":0,"matched":0,"failed":0,"valSupport":[],"vahResistance":[],"errors":[],"message":"Starting manual 30-minute scan."})
+    _INTRADAY_VP_TASK=asyncio.create_task(_run_vp_rejection_scan("intraday"))
+    return _vp_payload(_INTRADAY_VP,"Intraday VP Scanner")
+
+async def _intraday_vp_auto_loop():
+    global _INTRADAY_VP_TASK
+    while _INTRADAY_VP.get("autoEnabled"):
+        if _is_market_open_ist() and (not _INTRADAY_VP_TASK or _INTRADAY_VP_TASK.done()):
+            _INTRADAY_VP.update({"status":"running","progress":0,"scanned":0,"matched":0,"failed":0,"valSupport":[],"vahResistance":[],"errors":[],"message":"Automatic 30-minute scan started."})
+            _INTRADAY_VP_TASK=asyncio.create_task(_run_vp_rejection_scan("intraday"))
+            try: await _INTRADAY_VP_TASK
+            except Exception: pass
+        await asyncio.sleep(30*60)
+
+@app.post("/scanner/intraday-vp/auto/start")
+async def start_intraday_vp_auto():
+    global _INTRADAY_VP_AUTO_TASK
+    _INTRADAY_VP["autoEnabled"]=True
+    if not _INTRADAY_VP_AUTO_TASK or _INTRADAY_VP_AUTO_TASK.done():
+        _INTRADAY_VP_AUTO_TASK=asyncio.create_task(_intraday_vp_auto_loop())
+    return _vp_payload(_INTRADAY_VP,"Intraday VP Scanner")
+
+@app.post("/scanner/intraday-vp/auto/stop")
+async def stop_intraday_vp_auto():
+    _INTRADAY_VP["autoEnabled"]=False
+    return _vp_payload(_INTRADAY_VP,"Intraday VP Scanner")
+
+
 def _map_order_type(order_type: str) -> int:
     return {"LIMIT": 1, "MARKET": 2, "SL": 4, "SL-M": 3}.get(order_type.upper(), 1)
 
