@@ -1317,6 +1317,9 @@ async def get_intraday_vp_scanner():
 @app.post("/scanner/intraday-vp/run")
 async def run_intraday_vp_scanner():
     global _INTRADAY_VP_TASK
+    if not _is_market_open_ist():
+        _INTRADAY_VP.update({"message":"Intraday VP Scanner is available only during NSE market hours (09:15–15:30 IST). No scan was started."})
+        return _vp_payload(_INTRADAY_VP,"Intraday VP Scanner")
     if _INTRADAY_VP_TASK and not _INTRADAY_VP_TASK.done():
         return _vp_payload(_INTRADAY_VP,"Intraday VP Scanner")
     _INTRADAY_VP.update({"status":"running","progress":0,"scanned":0,"matched":0,"failed":0,"valSupport":[],"vahResistance":[],"errors":[],"message":"Starting manual 30-minute scan."})
