@@ -83,9 +83,9 @@ def analyze(symbol: str, candles: list, live_price: float | None, timeframe: str
     bullish = _pattern(prev,last,True); bearish = _pattern(prev,last,False)
     val_rows=[]; vah_rows=[]
     for level_name, level in (("Previous Week VAL",week["val"]),("Previous Month VAL",month["val"])):
-        if level is not None and float(last[3]) <= level <= float(last[2]) and bullish:
+        if level is not None and float(last[3]) <= level <= float(last[2]) and float(last[4]) > level and bullish:
             val_rows.append({"symbol":symbol,"price":round(price,2),"previousWeek":week,"previousMonth":month,"hitAt":last_dt.isoformat(),"pattern":bullish,"level":level_name})
     for level_name, level in (("Previous Week VAH",week["vah"]),("Previous Month VAH",month["vah"])):
-        if level is not None and float(last[3]) <= level <= float(last[2]) and bearish:
+        if level is not None and float(last[3]) <= level <= float(last[2]) and float(last[4]) < level and bearish:
             vah_rows.append({"symbol":symbol,"price":round(price,2),"previousWeek":week,"previousMonth":month,"hitAt":last_dt.isoformat(),"pattern":bearish,"level":level_name})
     return val_rows, vah_rows
