@@ -5,6 +5,8 @@ from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
 from typing import Any
 
+from fastapi_backend.volume_profile_engine import _frame as _validated_frame, _profile as _validated_profile
+
 IST = ZoneInfo("Asia/Kolkata")
 
 
@@ -15,30 +17,9 @@ def _dt(ts: Any) -> datetime:
 
 
 def _profile(candles: list) -> dict:
-    bars = [c for c in candles if isinstance(c, (list, tuple)) and len(c) >= 6]
-    if not bars:
-        return {"poc": None, "vah": None, "val": None}
-    lo = min(float(c[3]) for c in bars); hi = max(float(c[2]) for c in bars)
-    if hi <= lo:
-        return {"poc": round(lo, 2), "vah": round(hi, 2), "val": round(lo, 2)}
-    n = max(24, min(120, int(len(bars) ** 0.5 * 3)))
-    step = (hi - lo) / n
-    hist = [0.0] * n
-    for c in bars:
-        low, high, vol = float(c[3]), float(c[2]), max(0.0, float(c[5]))
-        a = max(0, min(n-1, int((low-lo)/step)))
-        b = max(0, min(n-1, int((high-lo)/step)))
-        width = max(1, b-a+1)
-        for i in range(a, b+1): hist[i] += vol / width
-    poc_i = max(range(n), key=lambda i: hist[i])
-    target = sum(hist) * .70; left = right = poc_i; covered = hist[poc_i]
-    while covered < target and (left > 0 or right < n-1):
-        lv = hist[left-1] if left > 0 else -1
-        rv = hist[right+1] if right < n-1 else -1
-        if rv > lv and right < n-1: right += 1; covered += hist[right]
-        elif left > 0: left -= 1; covered += hist[left]
-        else: break
-    return {"poc": round(lo+(poc_i+.5)*step,2), "vah": round(lo+(right+1)*step,2), "val": round(lo+left*step,2)}
+    """Use the established Volume Profile calculation, fed only this scan's bars."""
+    frame = _validated_frame(candles)
+    return _validated_profile(frame)
 
 
 def _pattern(prev: list | None, c: list, bullish: bool) -> str | None:
