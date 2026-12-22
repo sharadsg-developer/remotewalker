@@ -1332,12 +1332,14 @@ async def run_intraday_vp_scanner():
 async def _intraday_vp_auto_loop():
     global _INTRADAY_VP_TASK
     while _INTRADAY_VP.get("autoEnabled"):
+        now = datetime.now(ZoneInfo("Asia/Kolkata"))
         if _is_market_open_ist() and (not _INTRADAY_VP_TASK or _INTRADAY_VP_TASK.done()):
             _INTRADAY_VP.update({"status":"running","progress":0,"scanned":0,"matched":0,"failed":0,"valSupport":[],"vahResistance":[],"errors":[],"message":"Automatic 30-minute scan started."})
-            _INTRADAY_VP_TASK=asyncio.create_task(_run_vp_rejection_scan("intraday"))
-            try: await _INTRADAY_VP_TASK
-            except Exception: pass
-        await asyncio.sleep(30*60)
+            _INTRADAY_VP_TASK = asyncio.create_task(_run_vp_rejection_scan("intraday"))
+        # Align checks to NSE 30-minute clock boundaries; never overlap a scan.
+        minutes_to_next = 30 - (now.minute % 30)
+        seconds_to_next = minutes_to_next * 60 - now.second
+        await asyncio.sleep(max(1, seconds_to_next))
 
 @app.post("/scanner/intraday-vp/auto/start")
 async def start_intraday_vp_auto():
