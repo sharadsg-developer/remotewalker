@@ -1304,6 +1304,9 @@ async def get_daily_vp_scanner():
 @app.post("/scanner/daily-vp/run")
 async def run_daily_vp_scanner():
     global _DAILY_VP_TASK
+    if _is_market_open_ist():
+        _DAILY_VP.update({"message":"Daily VP Scanner is for offline-market analysis only. No scan was started during NSE market hours."})
+        return _vp_payload(_DAILY_VP,"Daily VP Scanner")
     if _DAILY_VP_TASK and not _DAILY_VP_TASK.done():
         return _vp_payload(_DAILY_VP,"Daily VP Scanner")
     _DAILY_VP.update({"status":"running","progress":0,"scanned":0,"matched":0,"failed":0,"valSupport":[],"vahResistance":[],"errors":[],"message":"Starting manual daily scan."})
