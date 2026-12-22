@@ -1248,7 +1248,7 @@ def _vp_stock_universe() -> List[str]:
     master = _load_fyers_fo_symbol_master("NSE")
     excluded = {"NIFTY","BANKNIFTY","FINNIFTY","MIDCPNIFTY","NIFTYNXT50"}
     found = set()
-    pattern = re.compile(r"^([A-Z0-9&-]+?)(?=\\d{2}[A-Z]{3})")
+    pattern = re.compile(r"^([A-Z0-9&-]+?)(?=\d{2}[A-Z]{3})")
     for ticker in master:
         raw = str(ticker).split(":",1)[-1].upper()
         match = pattern.search(raw)
